@@ -117,7 +117,7 @@
         "transform": "lodash/{{member}}"
       }
     },
-    "outputFileTracingRoot": "/home/z",
+    "outputFileTracingRoot": "/home/z/my-project/gur-bazaar",
     "experimental": {
       "useSkewCookie": false,
       "cacheLife": {
@@ -309,11 +309,11 @@
       "@prisma/client"
     ],
     "turbopack": {
-      "root": "/home/z"
+      "root": "/home/z/my-project/gur-bazaar"
     }
   },
   "appDir": "/home/z/my-project/gur-bazaar",
-  "relativeAppDir": "my-project/gur-bazaar",
+  "relativeAppDir": "",
   "files": [
     ".next/routes-manifest.json",
     ".next/server/pages-manifest.json",

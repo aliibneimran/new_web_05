@@ -12,7 +12,16 @@ rm -rf "$APP/.zcode-site"
 mkdir -p "$STAGE"
 
 echo "2) Copying standalone server (server.js, .next server files, traced node_modules)…"
-cp -r "$APP/.next/standalone/my-project/gur-bazaar/." "$STAGE/"
+# Next.js nests the standalone tree under the inferred workspace root when a
+# parent dir looks like a workspace; detect whichever layout this build used.
+if [ -f "$APP/.next/standalone/my-project/gur-bazaar/server.js" ]; then
+  cp -r "$APP/.next/standalone/my-project/gur-bazaar/." "$STAGE/"
+elif [ -f "$APP/.next/standalone/server.js" ]; then
+  cp -r "$APP/.next/standalone/." "$STAGE/"
+else
+  echo "FATAL: standalone output not found in either layout" >&2
+  exit 1
+fi
 
 echo "3) Copying client static assets…"
 cp -r "$APP/.next/static" "$STAGE/.next/static"
