@@ -1,0 +1,180 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 40 43% 98%;
+    --foreground: 30 15% 14%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 30 15% 14%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 30 15% 14%;
+
+    /* Deep Forest Green */
+    --primary: 144 39% 26%;
+    --primary-foreground: 40 43% 98%;
+
+    /* Soft cream-beige */
+    --secondary: 38 35% 93%;
+    --secondary-foreground: 30 15% 22%;
+
+    --muted: 40 30% 94%;
+    --muted-foreground: 30 8% 42%;
+
+    /* Warm terracotta tint */
+    --accent: 18 55% 93%;
+    --accent-foreground: 18 60% 30%;
+
+    --destructive: 0 62% 42%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 36 22% 88%;
+    --input: 36 22% 84%;
+    --ring: 144 39% 26%;
+
+    --radius: 0.625rem;
+
+    --chart-1: 144 39% 26%;
+    --chart-2: 35 72% 47%;
+    --chart-3: 16 56% 49%;
+    --chart-4: 38 45% 58%;
+    --chart-5: 28 45% 40%;
+
+    /* Admin sidebar — dark forest */
+    --sidebar-background: 144 32% 11%;
+    --sidebar-foreground: 40 30% 85%;
+    --sidebar-primary: 144 45% 42%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 144 25% 18%;
+    --sidebar-accent-foreground: 40 30% 90%;
+    --sidebar-border: 144 20% 20%;
+    --sidebar-ring: 144 45% 45%;
+  }
+
+  .dark {
+    --background: 30 18% 8%;
+    --foreground: 40 30% 92%;
+
+    --card: 30 15% 10%;
+    --card-foreground: 40 30% 92%;
+
+    --popover: 30 15% 10%;
+    --popover-foreground: 40 30% 92%;
+
+    --primary: 144 40% 45%;
+    --primary-foreground: 144 45% 8%;
+
+    --secondary: 30 12% 16%;
+    --secondary-foreground: 40 30% 90%;
+
+    --muted: 30 12% 14%;
+    --muted-foreground: 40 15% 62%;
+
+    --accent: 18 45% 16%;
+    --accent-foreground: 18 60% 85%;
+
+    --destructive: 0 55% 45%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 30 12% 18%;
+    --input: 30 12% 20%;
+    --ring: 144 40% 45%;
+
+    --chart-1: 144 40% 45%;
+    --chart-2: 35 72% 55%;
+    --chart-3: 16 56% 55%;
+    --chart-4: 38 45% 60%;
+    --chart-5: 28 45% 48%;
+
+    --sidebar-background: 30 15% 9%;
+    --sidebar-foreground: 40 30% 85%;
+    --sidebar-primary: 144 40% 45%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 30 12% 16%;
+    --sidebar-accent-foreground: 40 30% 90%;
+    --sidebar-border: 30 12% 18%;
+    --sidebar-ring: 144 40% 45%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    @apply scroll-smooth;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    @apply bg-forest-700 text-cream-50;
+  }
+
+  /* Warm organic scrollbar */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: hsl(var(--muted));
+  }
+  ::-webkit-scrollbar-thumb {
+    background: hsl(36 22% 76%);
+    border-radius: 8px;
+    border: 2px solid hsl(var(--muted));
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: hsl(144 25% 45%);
+  }
+}
+
+@layer utilities {
+  /* Warm hero backdrop — ivory with soft gold/terracotta glow */
+  .bg-hero-warm {
+    background-image:
+      radial-gradient(48rem 24rem at 85% -10%, hsl(38 60% 90% / 0.9), transparent 60%),
+      radial-gradient(40rem 22rem at -10% 20%, hsl(18 50% 92% / 0.8), transparent 60%),
+      linear-gradient(160deg, hsl(40 43% 98%), hsl(38 40% 95%));
+  }
+
+  /* Deep forest gradient for banners/admin surfaces */
+  .bg-forest-deep {
+    background-image: linear-gradient(150deg, hsl(144 32% 14%) 0%, hsl(144 39% 22%) 55%, hsl(144 30% 17%) 100%);
+  }
+
+  /* Gold sheen for badges / countdown */
+  .bg-gold-sheen {
+    background-image: linear-gradient(120deg, hsl(38 75% 52%), hsl(42 80% 62%) 45%, hsl(35 75% 48%));
+  }
+
+  .text-gradient-forest {
+    background-image: linear-gradient(120deg, hsl(144 39% 26%), hsl(144 35% 36%));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  /* Hide number input spinners */
+  .no-spinner::-webkit-outer-spin-button,
+  .no-spinner::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .no-spinner {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+}

@@ -1,0 +1,738 @@
+// ============================================================================
+// Khati Bazar — Organic Artisanal Food E-Commerce Platform
+// Prisma schema for PostgreSQL (Supabase)
+//
+//   • DATABASE_URL  → Supabase Transaction Pooler (pgbouncer, runtime queries)
+//   • DIRECT_URL    → Supabase Direct Connection (migrations & seed)
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─────────────────────────────── Enums ───────────────────────────────────────
+
+enum ProductType {
+  SIMPLE
+  VARIABLE
+}
+
+enum InventoryLogType {
+  OPENING // initial stock when product/variant created
+  PURCHASE // restock from supplier
+  SALE // deducted on order confirmation
+  DAMAGE // damaged / expired goods
+  RETURN // customer return (stock restored)
+  ADJUSTMENT // manual correction / audit fix
+  ORDER_CANCEL // restock after cancellation
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PACKAGING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentStatus {
+  PENDING
+  ADVANCED // partial advance paid (e.g. bKash send money verified partially)
+  PAID
+  PARTIAL_REFUND
+  REFUNDED
+  FAILED
+}
+
+enum PaymentCode {
+  COD
+  BKASH
+  NAGAD
+  SSLCOMMERZ
+}
+
+enum OrderSource {
+  WEBSITE
+  POS
+  CALL
+  MESSENGER
+  WHATSAPP
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+  FREE_SHIPPING
+}
+
+enum ReferralLogStatus {
+  PENDING // order placed with referral code, awaiting DELIVERED
+  CREDITED // reward credited to referrer balance
+  CANCELLED // order cancelled/returned → reward cancelled
+}
+
+enum CampaignType {
+  FLASH_SALE
+  SEASONAL
+  REGULAR
+}
+
+enum CourierProvider {
+  STEADFAST
+  PATHAO
+  REDX
+}
+
+enum TrackingPlatform {
+  META // Meta Pixel / Conversions API
+  GA4 // Google Analytics 4 Measurement Protocol
+  TIKTOK // TikTok Events API (reserved)
+}
+
+enum BannerPosition {
+  HERO // home hero slider
+  STRIP // announcement strip
+  CATEGORY // category page banner
+}
+
+// ────────────────────── RBAC: Users, Roles, Permissions ─────────────────────
+
+model User {
+  id              String    @id @default(cuid())
+  supabaseUserId  String?   @unique // linked Supabase Auth user id
+  email           String    @unique
+  name            String
+  phone           String?
+  avatarUrl       String?
+  roleId          String
+  isActive        Boolean   @default(true)
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  role             Role              @relation(fields: [roleId], references: [id])
+  activityLogs     ActivityLog[]
+  inventoryLogs    InventoryLog[]
+  statusHistory    OrderStatusHistory[]
+
+  @@index([roleId])
+}
+
+model Role {
+  id          String  @id @default(cuid())
+  name        String  @unique // e.g. SUPER_ADMIN, STORE_MANAGER, ORDER_AGENT
+  nameBn      String? // e.g. সুপার অ্যাডমিন
+  description String?
+  isSystem    Boolean @default(false) // system roles cannot be deleted
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       User[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String @id @default(cuid())
+  key         String @unique // e.g. products.read, orders.manage, pos.access
+  module      String // e.g. products, orders, pos, settings
+  action      String // e.g. read, write, manage, access, view
+  nameBn      String?
+  description String?
+
+  roles RolePermission[]
+
+  @@index([module])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  action      String // e.g. LOGIN, ORDER_STATUS_UPDATE, PRODUCT_CREATE
+  module      String // e.g. auth, orders, products, settings
+  description String?
+  metadata    Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([module, createdAt])
+}
+
+// ───────────────────────── Catalog: Taxonomy ────────────────────────────────
+
+model Category {
+  id              String  @id @default(cuid())
+  parentId        String?
+  name            String
+  nameBn          String?
+  slug            String  @unique
+  description     String?
+  imageUrl        String?
+  icon            String? // lucide icon name (optional)
+  sortOrder       Int     @default(0)
+  isActive        Boolean @default(true)
+  metaTitle       String?
+  metaDescription String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId])
+}
+
+model Brand {
+  id          String  @id @default(cuid())
+  name        String
+  nameBn      String?
+  slug        String  @unique
+  description String?
+  logoUrl     String?
+  website     String?
+  isActive    Boolean @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+}
+
+// ─────────────────────── Attributes & Variants ──────────────────────────────
+
+model Attribute {
+  id              String  @id @default(cuid())
+  name            String // e.g. Weight
+  nameBn          String? // e.g. ওজন
+  slug            String  @unique // e.g. weight
+  isVariantOption Boolean @default(true) // participates in variant generation
+  isFilterable    Boolean @default(true) // shown in shop filters
+  isRequired      Boolean @default(false)
+  sortOrder       Int     @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  values AttributeValue[]
+  products ProductAttribute[]
+}
+
+model AttributeValue {
+  id          String @id @default(cuid())
+  attributeId String
+  value       String // e.g. 500gm
+  valueBn     String? // e.g. ৫০০ গ্রাম
+  colorHex    String? // for color-type attributes (reserved)
+  sortOrder   Int    @default(0)
+
+  attribute      Attribute       @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  variantValues  VariantValue[]
+
+  @@unique([attributeId, value])
+  @@index([attributeId])
+}
+
+// join: which attributes apply to a product
+model ProductAttribute {
+  productId        String
+  attributeId      String
+  isVariantOption  Boolean @default(true)
+  sortOrder        Int     @default(0)
+
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  attribute Attribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+
+  @@id([productId, attributeId])
+}
+
+// join: which attribute values define a variant (e.g. 500gm + Glass Jar)
+model VariantValue {
+  variantId        String
+  attributeValueId String
+
+  variant         ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  attributeValue  AttributeValue @relation(fields: [attributeValueId], references: [id], onDelete: Cascade)
+
+  @@id([variantId, attributeValueId])
+}
+
+// ─────────────────────────────── Products ───────────────────────────────────
+
+model Product {
+  id                String      @id @default(cuid())
+  name              String
+  nameBn            String
+  slug              String      @unique
+  sku               String?     @unique // base SKU (variants get suffixed SKUs)
+  type              ProductType @default(SIMPLE)
+  categoryId        String
+  brandId           String?
+  shortDescription  String?
+  description       String?
+  unit              String      @default("pcs") // pcs, kg, gm, litre, jar
+  // simple-product pricing/stock (VARIABLE products manage these per-variant)
+  regularPrice      Float
+  salePrice         Float?
+  costPrice         Float?
+  stockQty          Int         @default(0)
+  lowStockThreshold Int         @default(5)
+  // merchandising
+  isActive          Boolean     @default(true)
+  isFeatured        Boolean     @default(false)
+  isBestSeller      Boolean     @default(false)
+  tags              String[]    @default([])
+  // landing page builder — structured JSON sections rendered on /product/[slug]
+  landingContent    Json?
+  // seo
+  metaTitle         String?
+  metaDescription   String?
+  // denormalized aggregates (updated on review approval / order events)
+  ratingAvg         Float       @default(0)
+  ratingCount       Int         @default(0)
+  soldCount         Int         @default(0)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  category         Category           @relation(fields: [categoryId], references: [id])
+  brand            Brand?             @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  images           ProductImage[]
+  variants         ProductVariant[]
+  productAttributes ProductAttribute[]
+  reviews          Review[]
+  wishlists        Wishlist[]
+  campaignProducts CampaignProduct[]
+  inventoryLogs    InventoryLog[]
+  orderItems       OrderItem[]
+
+  @@index([categoryId])
+  @@index([brandId])
+  @@index([isActive, isFeatured])
+  @@index([createdAt])
+}
+
+model ProductVariant {
+  id                String   @id @default(cuid())
+  productId         String
+  sku               String   @unique
+  title             String // human readable, e.g. "500 গ্রাম" or "500gm Jar"
+  barcode           String?
+  regularPrice      Float
+  salePrice         Float?
+  costPrice         Float?
+  stockQty          Int      @default(0)
+  lowStockThreshold Int      @default(5)
+  imageUrl          String?
+  weightGrams       Float?
+  isDefault         Boolean  @default(false) // pre-selected on product page / "Add to Cart"
+  isActive          Boolean  @default(true)
+  soldCount         Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  product        Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variantValues  VariantValue[]
+  inventoryLogs  InventoryLog[]
+  orderItems     OrderItem[]
+  images         ProductImage[]
+
+  @@index([productId])
+}
+
+model ProductImage {
+  id        String  @id @default(cuid())
+  productId String
+  variantId String? // variant-specific image (optional)
+  url       String
+  alt       String?
+  sortOrder Int     @default(0)
+  isPrimary Boolean @default(false)
+
+  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([productId])
+  @@index([variantId])
+}
+
+model InventoryLog {
+  id            String           @id @default(cuid())
+  productId     String
+  variantId     String?
+  userId        String? // admin who performed the action
+  type          InventoryLogType
+  quantity      Int // signed: +restock / -deduct
+  stockAfter    Int
+  referenceType String? // ORDER / MANUAL / SEED
+  referenceId   String? // e.g. order number
+  note          String?
+  createdAt     DateTime         @default(now())
+
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  user    User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([variantId])
+  @@index([productId])
+  @@index([createdAt])
+}
+
+model Review {
+  id                 String   @id @default(cuid())
+  productId          String
+  customerName       String
+  customerPhone      String?
+  rating             Int // 1..5
+  title              String?
+  comment            String?
+  isApproved         Boolean  @default(false) // moderation queue in admin
+  isVerifiedPurchase Boolean  @default(false)
+  createdAt          DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([isApproved])
+}
+
+model Wishlist {
+  id         String   @id @default(cuid())
+  customerId String
+  productId  String
+  createdAt  DateTime @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, productId])
+  @@index([customerId])
+}
+
+// ─────────────────────────────── Customers ──────────────────────────────────
+
+model Customer {
+  id               String   @id @default(cuid())
+  name             String
+  phone            String   @unique // BD format 01XXXXXXXXX — primary identity for checkout
+  email            String?
+  address          String?
+  zone             String? // default delivery zone name
+  supabaseUserId   String?  @unique // linked Supabase Auth account (optional)
+  // aggregates
+  totalOrders      Int      @default(0)
+  totalSpent       Float    @default(0) // LTV (delivered/confirmed orders)
+  successfulOrders Int      @default(0)
+  cancelledOrders  Int      @default(0) // fraud risk indicator
+  // referral engine
+  referralCode     String?  @unique // auto-generated after first order
+  rewardBalance    Float    @default(0) // redeemable balance in BDT
+  referredById     String?  // which customer referred this one
+  // crm
+  tags             String[] @default([]) // VIP, REGULAR, RISKY, BLACKLISTED...
+  notes            String?
+  isBlocked        Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  orders           Order[]
+  wishlists        Wishlist[]
+  referredBy       Customer?     @relation("ReferralTree", fields: [referredById], references: [id], onDelete: SetNull)
+  referredCustomers Customer[]   @relation("ReferralTree")
+  referralRewards  ReferralLog[] @relation("ReferrerLogs")
+
+  @@index([phone])
+  @@index([referralCode])
+}
+
+// ──────────────────────────────── Orders ────────────────────────────────────
+
+model Order {
+  id               String        @id @default(cuid())
+  orderNumber      String        @unique // e.g. KB-240606-0001
+  // customer snapshot (checkout is phone-first, no account required)
+  customerId       String?
+  customerName     String
+  customerPhone    String
+  customerEmail    String?
+  customerAddress  String
+  // delivery
+  deliveryZoneId   String?
+  deliveryZoneName String // snapshot of zone name
+  deliveryCharge   Float         @default(0)
+  // money
+  subtotal         Float
+  discountAmount   Float         @default(0) // coupon discount
+  couponId         String?
+  couponCode       String?
+  referralCodeUsed String?
+  referralDiscount Float         @default(0) // referee discount via referral code
+  rewardDiscount   Float         @default(0) // redeemed from referrer reward balance
+  total            Float // subtotal + deliveryCharge − discountAmount − referralDiscount − rewardDiscount
+  paidAmount       Float         @default(0)
+  // payment
+  paymentMethodId  String?
+  paymentMethodCode PaymentCode? // snapshot: COD / BKASH / NAGAD / SSLCOMMERZ
+  paymentStatus    PaymentStatus @default(PENDING)
+  paymentTrxId     String? // bKash/Nagad manual send-money transaction id
+  paymentSenderNumber String? // sender number for manual mobile banking
+  // lifecycle
+  status           OrderStatus   @default(PENDING)
+  source           OrderSource   @default(WEBSITE)
+  // courier
+  courierConfigId  String?
+  courierTrackingCode String?
+  courierConsignmentId String?
+  courierSyncedAt  DateTime?
+  // notes
+  customerNote     String?
+  internalNote     String?
+  deliveredAt      DateTime?
+  cancelledAt      DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  customer      Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items         OrderItem[]
+  statusHistory OrderStatusHistory[]
+  coupon        Coupon?              @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  deliveryZone  DeliveryZone?        @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
+  courierConfig CourierConfig?       @relation(fields: [courierConfigId], references: [id], onDelete: SetNull)
+  paymentMethod PaymentMethod?       @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
+  referralLog   ReferralLog?
+
+  @@index([status])
+  @@index([source])
+  @@index([customerPhone])
+  @@index([customerId])
+  @@index([createdAt])
+}
+
+model OrderItem {
+  id           String  @id @default(cuid())
+  orderId      String
+  productId    String?
+  variantId    String?
+  // immutable product snapshot
+  productName  String
+  variantTitle String?
+  sku          String?
+  imageUrl     String?
+  unitPrice    Float // sale price at purchase time
+  costPrice    Float? // for profit reports
+  quantity     Int
+  lineDiscount Float   @default(0)
+  subtotal     Float // unitPrice × quantity − lineDiscount
+
+  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model OrderStatusHistory {
+  id              String        @id @default(cuid())
+  orderId         String
+  previousStatus  OrderStatus?
+  newStatus       OrderStatus
+  changedByUserId String?
+  note            String?
+  createdAt       DateTime      @default(now())
+
+  order         Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  changedByUser User?  @relation(fields: [changedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+}
+
+// ─────────────────────────── Marketing Engine ───────────────────────────────
+
+model Campaign {
+  id              String       @id @default(cuid())
+  name            String
+  nameBn          String?
+  slug            String       @unique
+  type            CampaignType @default(FLASH_SALE)
+  discountType    DiscountType @default(PERCENTAGE)
+  discountValue   Float
+  bannerImageUrl  String?
+  startsAt        DateTime
+  endsAt          DateTime
+  isActive        Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  campaignProducts CampaignProduct[]
+
+  @@index([isActive, startsAt, endsAt])
+}
+
+model CampaignProduct {
+  campaignId String
+  productId  String
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, productId])
+  @@index([productId])
+}
+
+model Coupon {
+  id                String       @id @default(cuid())
+  code              String       @unique
+  description       String?
+  discountType      DiscountType @default(PERCENTAGE)
+  value             Float
+  minOrderAmount    Float        @default(0)
+  maxDiscountAmount Float? // cap for percentage coupons
+  usageLimit        Int? // total usage cap
+  usedCount         Int          @default(0)
+  perUserLimit      Int?
+  startsAt          DateTime?
+  expiresAt         DateTime?
+  isActive          Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  orders Order[]
+
+  @@index([isActive])
+}
+
+model ReferralLog {
+  id                String            @id @default(cuid())
+  orderId           String?           @unique
+  referrerCustomerId String
+  refereeCustomerId String?
+  refereePhone      String
+  referralCode      String
+  rewardType        DiscountType      @default(FIXED)
+  rewardValue       Float
+  rewardAmount      Float // credited amount (BDT) — set when DELIVERED
+  status            ReferralLogStatus @default(PENDING)
+  creditedAt        DateTime?
+  createdAt         DateTime          @default(now())
+
+  referrerCustomer Customer @relation("ReferrerLogs", fields: [referrerCustomerId], references: [id], onDelete: Cascade)
+  order            Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([referrerCustomerId])
+  @@index([status])
+}
+
+// ───────────────────── Operations: Couriers & Payments ──────────────────────
+
+model CourierConfig {
+  id            String          @id @default(cuid())
+  provider      CourierProvider @unique
+  name          String
+  apiUrl         String?
+  apiKey         String? // secrets may also come from env; DB value takes precedence
+  secretKey      String?
+  webhookUrl     String?
+  extraConfig    Json?
+  isActive       Boolean         @default(false)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  orders Order[]
+}
+
+model DeliveryZone {
+  id                    String  @id @default(cuid())
+  name                  String // e.g. Inside Dhaka
+  nameBn                String? // e.g. ঢাকার ভিতরে
+  charge                Float // e.g. 60
+  freeDeliveryThreshold Float? // zone-specific free-delivery threshold (fallback: global setting)
+  estimatedDays         String? // e.g. "১-২ দিন"
+  sortOrder             Int     @default(0)
+  isActive              Boolean @default(true)
+
+  orders Order[]
+
+  @@index([isActive])
+}
+
+model PaymentMethod {
+  id            String      @id @default(cuid())
+  code          PaymentCode @unique
+  name          String
+  nameBn        String?
+  instructions  String? // shown on storefront (e.g. "bKash সেন্ড মানি করুন 01712-XXXXXX")
+  accountNumber String? // merchant/personal number for manual payment
+  logoUrl       String?
+  isOnline      Boolean     @default(false) // true → API-based (SSLCommerz/bKash API)
+  isActive      Boolean     @default(true)
+  sortOrder     Int         @default(0)
+  config        Json? // provider-specific: {storeId, storePassword, sandbox, ...}
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  orders Order[]
+}
+
+// ───────────────────────── Store Content & Settings ─────────────────────────
+
+model StoreSetting {
+  key       String   @id // e.g. brand_name, hotline, whatsapp_number, meta_pixel_id
+  value     Json
+  group     String   @default("general") // general | contact | social | referral | scripts | seo
+  label     String? // friendly label for the admin settings UI
+  updatedAt DateTime @updatedAt
+}
+
+model Banner {
+  id          String        @id @default(cuid())
+  title       String
+  titleBn     String?
+  subtitle    String?
+  subtitleBn  String?
+  imageUrl    String
+  linkUrl     String?
+  position    BannerPosition @default(HERO)
+  sortOrder   Int           @default(0)
+  isActive    Boolean       @default(true)
+  startsAt    DateTime?
+  endsAt      DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([position, isActive])
+}
+
+model TrackingEventLog {
+  id              String           @id @default(cuid())
+  eventId         String // shared UUID used by browser Pixel AND server CAPI for deduplication
+  eventName       String // PageView, ViewContent, AddToCart, InitiateCheckout, Purchase, Search
+  platform        TrackingPlatform
+  status          String // SUCCESS | FAILED | SKIPPED (not configured)
+  requestPayload  Json?
+  responsePayload Json?
+  errorMessage    String?
+  createdAt       DateTime         @default(now())
+
+  @@index([eventName, createdAt])
+  @@index([eventId])
+  @@index([platform])
+}
