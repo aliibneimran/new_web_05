@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/(storefront)/layout,_N_T_/(storefront)/track-order/layout,_N_T_/(storefront)/track-order/page,_N_T_/track-order"
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/6ba491dff63ee0423258b04634ab93d7e5740d69541cca0f3bfc149240cbf5e0/$/track-order",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/(storefront)/track-order/page"
+    },
+    "isFallback": false
+  }
+}

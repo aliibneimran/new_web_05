@@ -42,13 +42,56 @@ export interface StaffSession {
  *
  * Active when `KB_PREVIEW_MODE=1` is set AND no Supabase env exists, which by
  * construction can never happen in a real deployment that configured Supabase.
- * It resolves the seeded SUPER_ADMIN user from the database so reviewers can
- * browse every /admin module without a live auth provider. Never enable
- * KB_PREVIEW_MODE in production.
+ *
+ * Two tiers:
+ *  • DATABASE configured  → resolves the seeded SUPER_ADMIN user from the DB.
+ *  • DATABASE missing     → synthesizes a full-permission demo session so
+ *    published demo sites (no cloud DB) can still browse every /admin module
+ *    with demo data. Write actions will surface DB errors as toasts.
+ *
+ * Never enable KB_PREVIEW_MODE in production.
  */
 export function isPreviewAuthMode(): boolean {
   return process.env.KB_PREVIEW_MODE === "1" && !isSupabaseConfigured();
 }
+
+/** Permission catalog mirrored from prisma/seed.ts — used by the DB-less demo session. */
+const PREVIEW_PERMISSIONS: StaffPermission[] = [
+  { id: "preview-1", key: "products.read", module: "products", action: "read", nameBn: "পণ্য দেখা" },
+  { id: "preview-2", key: "products.write", module: "products", action: "write", nameBn: "পণ্য পরিবর্তন" },
+  { id: "preview-3", key: "inventory.read", module: "inventory", action: "read", nameBn: "স্টক দেখা" },
+  { id: "preview-4", key: "inventory.manage", module: "inventory", action: "manage", nameBn: "স্টক ব্যবস্থাপনা" },
+  { id: "preview-5", key: "orders.read", module: "orders", action: "read", nameBn: "অর্ডার দেখা" },
+  { id: "preview-6", key: "orders.manage", module: "orders", action: "manage", nameBn: "অর্ডার ব্যবস্থাপনা" },
+  { id: "preview-7", key: "pos.access", module: "pos", action: "access", nameBn: "পিওএস ব্যবহার" },
+  { id: "preview-8", key: "customers.read", module: "customers", action: "read", nameBn: "কাস্টমার দেখা" },
+  { id: "preview-9", key: "customers.manage", module: "customers", action: "manage", nameBn: "কাস্টমার ব্যবস্থাপনা" },
+  { id: "preview-10", key: "marketing.read", module: "marketing", action: "read", nameBn: "মার্কেটিং দেখা" },
+  { id: "preview-11", key: "marketing.manage", module: "marketing", action: "manage", nameBn: "মার্কেটিং ব্যবস্থাপনা" },
+  { id: "preview-12", key: "couriers.manage", module: "couriers", action: "manage", nameBn: "কুরিয়ার ব্যবস্থাপনা" },
+  { id: "preview-13", key: "payments.manage", module: "payments", action: "manage", nameBn: "পেমেন্ট ব্যবস্থাপনা" },
+  { id: "preview-14", key: "reports.view", module: "reports", action: "view", nameBn: "রিপোর্ট দেখা" },
+  { id: "preview-15", key: "settings.manage", module: "settings", action: "manage", nameBn: "সেটিংস ব্যবস্থাপনা" },
+  { id: "preview-16", key: "users.manage", module: "users", action: "manage", nameBn: "ইউজার ব্যবস্থাপনা" },
+  { id: "preview-17", key: "tracking.read", module: "tracking", action: "read", nameBn: "ট্র্যাকিং লগ দেখা" },
+];
+
+const PREVIEW_STAFF_SESSION: StaffSession = {
+  id: "preview-super-admin",
+  email: "demo@khatibazar.com",
+  name: "ডেমো অ্যাডমিন",
+  phone: "01700000000",
+  avatarUrl: null,
+  roleId: "preview-role-super-admin",
+  role: {
+    id: "preview-role-super-admin",
+    name: "SUPER_ADMIN",
+    nameBn: "সুপার অ্যাডমিন",
+    description: "Preview bridge — full access demo session",
+  },
+  permissions: PREVIEW_PERMISSIONS,
+  supabaseUserId: null,
+};
 
 interface StaffDbUser {
   id: string;
@@ -107,12 +150,14 @@ const STAFF_USER_INCLUDE = {
 /** Cache per-request: multiple guards in one render share a single DB round-trip. */
 export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
   if (isPreviewAuthMode()) {
-    if (!isDatabaseConfigured()) return null;
+    // DB-less demo (published demo site / sandbox without a database):
+    // hand out the synthetic full-permission session.
+    if (!isDatabaseConfigured()) return PREVIEW_STAFF_SESSION;
     const dbUser = await prisma.user.findFirst({
       where: { isActive: true, role: { name: "SUPER_ADMIN" } },
       include: STAFF_USER_INCLUDE,
     });
-    if (!dbUser) return null;
+    if (!dbUser) return PREVIEW_STAFF_SESSION;
     return toStaffSession(dbUser, null);
   }
 
