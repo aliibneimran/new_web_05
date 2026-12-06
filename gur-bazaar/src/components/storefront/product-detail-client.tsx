@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { trackEvent } from "@/lib/tracking/client";
 import { Button } from "@/components/ui/button";
 import { ProductImage } from "@/components/storefront/product-image";
 import { RatingStars } from "@/components/storefront/rating-stars";
@@ -133,6 +134,22 @@ export function ProductDetailClient({
   }, [product]);
 
   const inWishlist = mounted && wishlistItems.some((i) => i.productId === product.id);
+
+  /* Unified ViewContent — fires on mount and whenever the selected pack
+     changes; the same event_id fans out to Pixel + CAPI server-side. */
+  const viewContentId = selectedVariant?.sku ?? product.variants[0]?.sku ?? product.id;
+  useEffect(() => {
+    trackEvent("ViewContent", {
+      content_ids: [viewContentId],
+      content_name: product.nameBn,
+      content_type: "product",
+      value: unitPrice * quantity,
+      currency: "BDT",
+      contents: [{ id: viewContentId, quantity, item_price: unitPrice }],
+      num_items: quantity,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewContentId]);
 
   const productUrl = typeof window !== "undefined" ? window.location.href : "";
   const waMessage = encodeURIComponent(

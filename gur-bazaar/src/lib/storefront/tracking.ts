@@ -6,7 +6,8 @@ import { STORE_SETTING_KEYS } from "@/lib/constants";
 /**
  * Tracking & scripts settings for storefront injection — configured from
  * /admin/settings (tab "ট্র্যাকিং ও স্ক্রিপ্ট"), stored in StoreSetting.
- * Secrets (CAPI token / GA4 API secret) are only ever consumed server-side.
+ * Secrets (CAPI token / GA4 API secret) are only ever consumed server-side
+ * (script init + /lib/tracking/server.ts dispatchers).
  */
 
 export interface TrackingSettings {
@@ -70,23 +71,4 @@ export async function getTrackingSettings(): Promise<TrackingSettings> {
   } catch {
     return EMPTY;
   }
-}
-
-/**
- * Extract inline JS bodies from admin-provided custom HTML script tags.
- * (Scripts injected via innerHTML don't execute — we re-emit each script's
- * body as a real <script dangerouslySetInnerHTML> element instead.)
- */
-export function extractInlineScripts(html: string): string[] {
-  if (!html) return [];
-  const bodies: string[] = [];
-  const re = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html)) !== null) {
-    const body = match[1]?.trim();
-    if (body) bodies.push(body);
-  }
-  // no <script> tags → treat the whole field as raw JS
-  if (bodies.length === 0 && html.trim()) bodies.push(html.trim());
-  return bodies;
 }

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { AlertTriangle } from "lucide-react";
 
 import { requireStaff, hasPermission } from "@/lib/auth/rbac";
-import { getSettingsPageData } from "@/lib/admin/queries/settings";
+import { getSettingsPageData, getTrackingEventLogs } from "@/lib/admin/queries/settings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { SettingsManager } from "@/components/admin/settings/settings-manager";
 
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export default async function AdminSettingsPage() {
   const staff = await requireStaff("/admin/settings");
   const canManage = hasPermission(staff, "settings.manage");
-  const data = await getSettingsPageData();
+  const [data, trackingLogs] = await Promise.all([getSettingsPageData(), getTrackingEventLogs()]);
 
   if (!data.configured) {
     return (
@@ -38,7 +38,7 @@ export default async function AdminSettingsPage() {
         </Alert>
       )}
 
-      <SettingsManager data={data} canManage={canManage} />
+      <SettingsManager data={data} trackingLogs={trackingLogs} canManage={canManage} />
     </div>
   );
 }

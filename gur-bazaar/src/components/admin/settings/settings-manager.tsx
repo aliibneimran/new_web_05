@@ -2,7 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Code2, Globe2, Home, Loader2, Plus, Save, Trash2 } from "lucide-react";
+import { Code2, FlaskConical, Globe2, History, Home, Loader2, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -13,11 +13,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ImageUploader } from "@/components/admin/image-uploader";
-import { deleteBannerAction, saveBannerAction, saveSettingsAction, toggleBannerAction } from "@/lib/admin/actions/settings";
-import type { SettingsPageData } from "@/lib/admin/queries/settings";
+import { clearTrackingLogsAction, deleteBannerAction, saveBannerAction, saveSettingsAction, sendTestTrackingEventAction, toggleBannerAction } from "@/lib/admin/actions/settings";
+import type { SettingsPageData, TrackingLogPage } from "@/lib/admin/queries/settings";
+import { formatDateTime } from "@/lib/format";
 
 type SettingMap = Record<string, string>;
 
@@ -87,7 +89,15 @@ function FieldInput({ field, value, onChange, disabled }: { field: FieldDef; val
   );
 }
 
-export function SettingsManager({ data, canManage }: { data: SettingsPageData; canManage: boolean }) {
+export function SettingsManager({
+  data,
+  trackingLogs,
+  canManage,
+}: {
+  data: SettingsPageData;
+  trackingLogs: TrackingLogPage;
+  canManage: boolean;
+}) {
   const router = useRouter();
   const [settings, setSettings] = useState<SettingMap>(data.settings);
   const [busy, setBusy] = useState<string | null>(null);
@@ -118,15 +128,18 @@ export function SettingsManager({ data, canManage }: { data: SettingsPageData; c
 
   return (
     <Tabs defaultValue="general" className="space-y-4">
-      <TabsList className="grid w-full grid-cols-3 sm:w-auto sm:inline-grid sm:grid-cols-3">
+      <TabsList className="grid w-full grid-cols-4 sm:w-auto sm:inline-grid sm:grid-cols-4">
         <TabsTrigger value="general" className="gap-1.5 text-xs">
-          <Globe2 className="h-3.5 w-3.5" /> জেনারেল ও ব্র্যান্ডিং
+          <Globe2 className="h-3.5 w-3.5" /> জেনারেল
         </TabsTrigger>
         <TabsTrigger value="homepage" className="gap-1.5 text-xs">
-          <Home className="h-3.5 w-3.5" /> হোমপেজ ও ব্যানার
+          <Home className="h-3.5 w-3.5" /> হোমপেজ
         </TabsTrigger>
         <TabsTrigger value="scripts" className="gap-1.5 text-xs">
-          <Code2 className="h-3.5 w-3.5" /> ট্র্যাকিং ও স্ক্রিপ্ট
+          <Code2 className="h-3.5 w-3.5" /> স্ক্রিপ্ট
+        </TabsTrigger>
+        <TabsTrigger value="tracking" className="gap-1.5 text-xs">
+          <History className="h-3.5 w-3.5" /> ট্র্যাকিং লগ
         </TabsTrigger>
       </TabsList>
 
@@ -191,7 +204,189 @@ export function SettingsManager({ data, canManage }: { data: SettingsPageData; c
           </CardContent>
         </Card>
       </TabsContent>
+
+      <TabsContent value="tracking">
+        <TrackingLogPanel logs={trackingLogs} canManage={canManage} />
+      </TabsContent>
     </Tabs>
+  );
+}
+
+/* ────────────────────── tracking logs & test event ───────────────────── */
+
+const LOG_STATUS_STYLES: Record<string, string> = {
+  SUCCESS: "border-forest-200 bg-forest-100 text-forest-800",
+  FAILED: "border-terracotta-200 bg-terracotta-100 text-terracotta-800",
+  SKIPPED: "border-cream-200 bg-cream-100 text-cream-800",
+};
+
+function TrackingLogPanel({ logs, canManage }: { logs: TrackingLogPage; canManage: boolean }) {
+  const router = useRouter();
+  const [testing, setTesting] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [details, setDetails] = useState<TrackingLogPage["rows"][number] | null>(null);
+  const [, startTransition] = useTransition();
+
+  async function handleTest() {
+    setTesting(true);
+    const result = await sendTestTrackingEventAction();
+    result.ok
+      ? toast.success(result.message ?? "টেস্ট ইভেন্ট পাঠানো হয়েছে")
+      : toast.error(result.error ?? "ব্যর্থ");
+    if (result.eventId) toast.info(`Event ID: ${result.eventId}`);
+    startTransition(() => router.refresh());
+    setTesting(false);
+  }
+
+  async function handleClear() {
+    setClearing(true);
+    const result = await clearTrackingLogsAction();
+    result.ok ? toast.success(result.message ?? "মুছে ফেলা হয়েছে") : toast.error(result.error);
+    startTransition(() => router.refresh());
+    setClearing(false);
+  }
+
+  const summaryItems = [
+    { label: "মোট", value: logs.summary.total },
+    { label: "সাফল", value: logs.summary.success, tone: "text-forest-700" },
+    { label: "ব্যর্থ", value: logs.summary.failed, tone: "text-terracotta-700" },
+    { label: "স্কিপড", value: logs.summary.skipped },
+    { label: "২৪ ঘণ্টায়", value: logs.summary.last24h },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <Card className="border-cream-200">
+        <CardHeader className="flex-row items-center justify-between pb-3">
+          <div>
+            <CardTitle className="text-sm font-bold">সার্ভার-সাইড ট্র্যাকিং (Meta CAPI + GA4 MP)</CardTitle>
+            <CardDescription className="text-[11px] leading-relaxed">
+              প্রতিটি ইভেন্ট চেষ্টা ও প্ল্যাটফর্ম রেসপন্স TrackingEventLog এ সংরক্ষিত — Meta Events Manager এর
+              Test Events এ যাচাই করতে টেস্ট ইভেন্ট পাঠান।
+            </CardDescription>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1.5 text-xs"
+              onClick={() => startTransition(() => router.refresh())}
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> রিফ্রেশ
+            </Button>
+            {canManage && (
+              <Button size="sm" className="gap-1.5 text-xs" disabled={testing} onClick={() => void handleTest()}>
+                {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
+                টেস্ট ইভেন্ট পাঠান
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2">
+          {summaryItems.map((s) => (
+            <span key={s.label} className="inline-flex items-center gap-1.5 rounded-full border border-cream-200 bg-cream-50 px-3 py-1 text-xs">
+              <span className="text-muted-foreground">{s.label}</span>
+              <span className={`font-bold ${s.tone ?? ""}`}>{s.value}</span>
+            </span>
+          ))}
+          {canManage && logs.summary.total > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto gap-1.5 text-xs border-terracotta-200 text-terracotta-700 hover:bg-terracotta-100"
+              disabled={clearing}
+              onClick={() => void handleClear()}
+            >
+              {clearing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+              লগ মুছুন
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="border-cream-200">
+        <CardContent className="p-0">
+          <div className="max-h-[480px] overflow-y-auto">
+            <Table>
+              <TableHeader className="sticky top-0 bg-cream-50">
+                <TableRow>
+                  <TableHead className="text-xs">সময়</TableHead>
+                  <TableHead className="text-xs">ইভেন্ট</TableHead>
+                  <TableHead className="text-xs">প্ল্যাটফর্ম</TableHead>
+                  <TableHead className="text-xs">স্ট্যাটাস</TableHead>
+                  <TableHead className="text-xs">Event ID</TableHead>
+                  <TableHead className="text-xs">বার্তা / ত্রুটি</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {logs.rows.map((row) => (
+                  <TableRow key={row.id} className="cursor-pointer hover:bg-cream-50/70" onClick={() => setDetails(row)}>
+                    <TableCell className="whitespace-nowrap text-[11px] text-muted-foreground">{formatDateTime(row.createdAt)}</TableCell>
+                    <TableCell className="text-xs font-semibold">{row.eventName}</TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="font-mono text-[10px] font-normal">{row.platform}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${LOG_STATUS_STYLES[row.status] ?? ""}`}>
+                        {row.status}
+                      </span>
+                    </TableCell>
+                    <TableCell className="max-w-[140px] truncate font-mono text-[10px]" dir="ltr">{row.eventId}</TableCell>
+                    <TableCell className="max-w-[220px] truncate text-[11px] text-muted-foreground">
+                      {row.errorMessage ?? "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {logs.rows.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                      এখনো কোনো ট্র্যাকিং ইভেন্ট লগ হয়নি — স্টোরফ্রন্টে ব্রাউজ করুন বা টেস্ট ইভেন্ট পাঠান।
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog open={Boolean(details)} onOpenChange={(open) => !open && setDetails(null)}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm">
+              {details?.eventName} → {details?.platform} ({details?.status})
+            </DialogTitle>
+            <DialogDescription className="font-mono text-[10px]" dir="ltr">
+              {details?.eventId} · {details && formatDateTime(details.createdAt)}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[55vh] space-y-3 overflow-y-auto">
+            {details?.errorMessage && (
+              <p className="rounded-md bg-terracotta-50 px-3 py-2 text-xs text-terracotta-800">{details.errorMessage}</p>
+            )}
+            {details?.requestPayload && (
+              <div className="space-y-1">
+                <p className="text-xs font-semibold">Request</p>
+                <pre className="overflow-x-auto rounded-lg bg-cream-50 p-3 font-mono text-[10px] leading-relaxed" dir="ltr">
+                  {JSON.stringify(details.requestPayload, null, 2)}
+                </pre>
+              </div>
+            )}
+            {details?.responsePayload && (
+              <div className="space-y-1">
+                <p className="text-xs font-semibold">Response</p>
+                <pre className="overflow-x-auto rounded-lg bg-cream-50 p-3 font-mono text-[10px] leading-relaxed" dir="ltr">
+                  {JSON.stringify(details.responsePayload, null, 2)}
+                </pre>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setDetails(null)}>বন্ধ করুন</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 

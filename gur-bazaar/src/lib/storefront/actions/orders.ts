@@ -2,6 +2,8 @@
 
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 /**
  * Storefront order actions — phone-first checkout engine.
  *
@@ -22,6 +24,7 @@ import { z } from "zod";
 import { dbTransaction, isDatabaseConfigured, prisma } from "@/lib/prisma";
 import { generateOrderNumber, generateReferralCode, normalizeBDPhone } from "@/lib/format";
 import { STORE_SETTING_KEYS } from "@/lib/constants";
+import { dispatchPurchaseEvent } from "@/lib/tracking/server";
 import type { AppliedCoupon, CheckoutItem, ReferralProfile, StoreOrder } from "@/lib/storefront/types";
 
 /* ───────────────────────────── Validation ───────────────────────────── */
@@ -55,6 +58,8 @@ const placeOrderSchema = z.object({
   referralCode: z.string().trim().max(40).optional().nullable(),
   redeemReward: z.boolean().default(false),
   customerNote: z.string().trim().max(500).optional().nullable(),
+  /** UUID the browser pixel used for Purchase — forwarded to Meta CAPI for dedup */
+  trackingEventId: z.string().trim().max(80).optional().nullable(),
 });
 
 export type PlaceOrderInput = z.infer<typeof placeOrderSchema>;
@@ -522,8 +527,39 @@ export async function placeOrder(rawInput: PlaceOrderInput): Promise<PlaceOrderR
         data: { totalOrders: { increment: 1 } },
       });
 
-      return { orderNumber, total };
+      return {
+        orderNumber,
+        total,
+        purchaseCtx: {
+          zoneName: zone.name,
+          city: input.address.split(",").slice(-1)[0]?.trim() || zone.name,
+          lines: lines.map((l) => ({
+            productId: l.productId,
+            variantId: l.variantId,
+            productName: l.productName,
+            sku: l.sku,
+            unitPrice: l.unitPrice,
+            quantity: l.quantity,
+          })),
+        },
+      };
     });
+
+    /* 14 ── Guaranteed server-side Purchase (Meta CAPI + GA4 MP).
+       Fire-and-forget: tracking problems must never fail an order. The
+       eventId is the SAME UUID the browser pixel used (checkout payload)
+       so Meta deduplicates browser vs server events. */
+    const purchaseEventId = input.trackingEventId || randomUUID();
+    void dispatchPurchaseEvent({
+      eventId: purchaseEventId,
+      orderNumber: result.orderNumber,
+      total: result.total,
+      lines: result.purchaseCtx.lines,
+      customerName: input.customerName,
+      customerPhone: phone,
+      city: result.purchaseCtx.city,
+      eventSourceUrl: `/product/checkout?order=${result.orderNumber}`,
+    }).catch((error) => console.error("[tracking] server Purchase dispatch failed:", error));
 
     const instructions =
       input.paymentCode === "BKASH" || input.paymentCode === "NAGAD"

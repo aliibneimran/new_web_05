@@ -3,6 +3,8 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 
+import { trackEvent } from "@/lib/tracking/client";
+
 /**
  * Global cart state — persisted to localStorage.
  *
@@ -80,6 +82,19 @@ export const useCartStore = create<CartState>()(
             items: [...items, { ...input, quantity: Math.min(quantity, input.maxStock) }],
           });
         }
+
+        // Meta Pixel / GA4 / GTM + server CAPI — fired from the single cart
+        // mutation point so product page & product cards stay consistent.
+        trackEvent("AddToCart", {
+          content_ids: [input.sku ?? input.productId],
+          content_name: input.name,
+          content_type: "product",
+          value: input.unitPrice * quantity,
+          currency: "BDT",
+          contents: [{ id: input.sku ?? input.productId, quantity, item_price: input.unitPrice }],
+          num_items: quantity,
+        });
+
         return { ok: true };
       },
 

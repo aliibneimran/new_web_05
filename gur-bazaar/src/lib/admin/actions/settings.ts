@@ -2,6 +2,8 @@
 
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { revalidatePath } from "next/cache";
 
 import { prisma, isDatabaseConfigured } from "@/lib/prisma";
@@ -164,4 +166,88 @@ export async function toggleBannerAction(id: string, isActive: boolean): Promise
   revalidatePath("/admin/settings");
   revalidatePath("/");
   return { ok: true, message: isActive ? "ব্যানার সক্রিয় হয়েছে।" : "ব্যানার নিষ্ক্রিয় হয়েছে।" };
+}
+
+/* ────────────────────── tracking logs & test event ───────────────────── */
+
+export interface TrackingTestResult extends ActionResult {
+  metaStatus?: "SUCCESS" | "FAILED" | "SKIPPED";
+  ga4Status?: "SUCCESS" | "FAILED" | "SKIPPED";
+  eventId?: string;
+}
+
+/**
+ * Send a synthetic PageView test event through the full server pipeline
+ * (Meta CAPI with test_event_code + GA4 MP) and log both attempts into
+ * TrackingEventLog — verifyable in Meta Events Manager "Test Events" tab
+ * and in the admin tracking log table.
+ */
+export async function sendTestTrackingEventAction(): Promise<TrackingTestResult> {
+  if (!isDatabaseConfigured()) return { ok: false, error: "ডেটাবেজ কনফিগার করা হয়নি।" };
+  const staff = await getStaffSession();
+  if (!staff) return { ok: false, error: "সেশন শেষ — আবার লগইন করুন।" };
+  try {
+    requirePermission(staff, "settings.manage");
+  } catch {
+    return { ok: false, error: "অনুমতি নেই — সেটিংস ব্যবস্থাপনা প্রয়োজন।" };
+  }
+
+  const { dispatchServerEvent } = await import("@/lib/tracking/server");
+  const eventId = randomUUID();
+  const result = await dispatchServerEvent(
+    {
+      eventId,
+      eventName: "PageView",
+      payload: { test: true, source: "admin-test-button" },
+      userAgent: "KhatiBazar-Admin-Test/1.0",
+      eventSourceUrl: "/admin/settings (test event)",
+    },
+    "TEST" // forces Meta test_event_code semantics when a real code is configured
+  );
+
+  const { ipAddress, userAgent } = await getRequestContext();
+  await logActivity({
+    userId: staff.id,
+    action: "TRACKING_TEST_EVENT",
+    module: "tracking",
+    description: `টেস্ট ট্র্যাকিং ইভেন্ট পাঠানো হয়েছে — Meta: ${result.meta.status}, GA4: ${result.ga4.status}`,
+    metadata: { eventId, meta: result.meta, ga4: result.ga4 },
+    ipAddress,
+    userAgent,
+  });
+
+  const ok = result.meta.status !== "FAILED" || result.ga4.status !== "FAILED";
+  return {
+    ok,
+    eventId,
+    metaStatus: result.meta.status,
+    ga4Status: result.ga4.status,
+    message: `Meta: ${result.meta.status} · GA4: ${result.ga4.status}${result.meta.message ? ` — ${result.meta.message}` : ""}`,
+    error: ok ? undefined : "উভয় প্ল্যাটফর্মে পাঠানো ব্যর্থ — লগ দেখুন।",
+  };
+}
+
+/** Purge tracking logs (housekeeping) — last 80 are always re-fetchable live. */
+export async function clearTrackingLogsAction(): Promise<ActionResult> {
+  if (!isDatabaseConfigured()) return { ok: false, error: "ডেটাবেজ কনফিগার করা হয়নি।" };
+  const staff = await getStaffSession();
+  if (!staff) return { ok: false, error: "সেশন শেষ — আবার লগইন করুন।" };
+  try {
+    requirePermission(staff, "settings.manage");
+  } catch {
+    return { ok: false, error: "অনুমতি নেই।" };
+  }
+
+  const result = await prisma.trackingEventLog.deleteMany({});
+  const { ipAddress, userAgent } = await getRequestContext();
+  await logActivity({
+    userId: staff.id,
+    action: "TRACKING_LOGS_CLEAR",
+    module: "tracking",
+    description: `${result.count}টি ট্র্যাকিং লগ মুছে ফেলা হয়েছে`,
+    ipAddress,
+    userAgent,
+  });
+  revalidatePath("/admin/settings");
+  return { ok: true, message: `${result.count}টি লগ মুছে ফেলা হয়েছে।` };
 }

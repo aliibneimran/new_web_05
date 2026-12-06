@@ -4,7 +4,8 @@ import { CartDrawer } from "@/components/storefront/cart-drawer";
 import { FloatingActions } from "@/components/storefront/floating-actions";
 import { SiteFooter } from "@/components/storefront/site-footer";
 import { SiteHeader } from "@/components/storefront/site-header";
-import { TrackingScripts } from "@/components/storefront/tracking-scripts";
+import { TrackingProvider } from "@/components/tracking/TrackingProvider";
+import { getTrackingSettings } from "@/lib/storefront/tracking";
 import { getPublicSettings } from "@/lib/storefront/settings";
 import { getDeliveryZones, getPaymentMethods, getStoreCategories } from "@/lib/storefront/queries";
 
@@ -24,17 +25,18 @@ export const metadata: Metadata = {
 };
 
 export default async function StorefrontLayout({ children }: { children: React.ReactNode }) {
-  const [settings, categories, zones, paymentMethods] = await Promise.all([
+  const [settings, categories, zones, paymentMethods, trackingSettings] = await Promise.all([
     getPublicSettings(),
     getStoreCategories(),
     getDeliveryZones(),
     getPaymentMethods(),
+    getTrackingSettings(),
   ]);
 
   return (
     <div className="flex min-h-screen flex-col">
-      {/* GTM / GA4 / Meta Pixel / TikTok / custom scripts from StoreSetting */}
-      <TrackingScripts />
+      {/* GTM / GA4 / Meta Pixel / TikTok + unified trackEvent (StoreSetting-driven) */}
+      <TrackingProvider settings={trackingSettings} />
 
       <SiteHeader
         categories={categories}

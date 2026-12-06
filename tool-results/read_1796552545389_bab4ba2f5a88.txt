@@ -1,0 +1,660 @@
+     1→"use client";
+     2→
+     3→import { useEffect, useMemo, useRef, useState } from "react";
+     4→import Link from "next/link";
+     5→import {
+     6→  BadgePercent,
+     7→  Banknote,
+     8→  Check,
+     9→  ChevronDown,
+    10→  Gift,
+    11→  Loader2,
+    12→  Lock,
+    13→  MapPin,
+    14→  Phone,
+    15→  ShieldCheck,
+    16→  Truck,
+    17→  Wallet,
+    18→  X,
+    19→} from "lucide-react";
+    20→import { toast } from "sonner";
+    21→
+    22→import { Button } from "@/components/ui/button";
+    23→import { Input } from "@/components/ui/input";
+    24→import { Label } from "@/components/ui/label";
+    25→import { Textarea } from "@/components/ui/textarea";
+    26→import { Checkbox } from "@/components/ui/checkbox";
+    27→import { RadioGroup, RadioGroupItem } from "@/components/storefront/radio-group";
+    28→import { ProductImage } from "@/components/storefront/product-image";
+    29→import {
+    30→  lookupCustomerByPhone,
+    31→  placeOrder,
+    32→  validateCoupon,
+    33→  type PlaceOrderResult,
+    34→} from "@/lib/storefront/actions/orders";
+    35→import { formatBDT, isValidBDPhone, normalizeBDPhone } from "@/lib/format";
+    36→import type { AppliedCoupon, CheckoutItem, StorePaymentMethod, StoreZone } from "@/lib/storefront/types";
+    37→import { cn } from "@/lib/utils";
+    38→
+    39→/**
+    40→ * The ALL-IN-ONE Instant/Quick Order Form.
+    41→ * Rendered twice:
+    42→ *   • /product/[slug]#instant-checkout  (Instant Checkout, embedded — no /checkout page)
+    43→ *   • Cart Drawer "checkout" view       (Quick Checkout, embedded — no /checkout page)
+    44→ *
+    45→ * On submit it calls the atomic `placeOrder` server action (single Prisma
+    46→ * transaction: customer upsert + referral code + stock deduction + InventoryLog
+    47→ * + Order/OrderItems/History + coupon/referral/reward settlement).
+    48→ */
+    49→
+    50→export interface ReferralRulesPreview {
+    51→  refereeDiscountType: "PERCENTAGE" | "FIXED";
+    52→  refereeDiscountValue: number;
+    53→  minOrder: number;
+    54→}
+    55→
+    56→export interface CheckoutFormProps {
+    57→  items: CheckoutItem[];
+    58→  zones: StoreZone[];
+    59→  paymentMethods: StorePaymentMethod[];
+    60→  freeDeliveryThreshold: number;
+    61→  referralRules: ReferralRulesPreview;
+    62→  source: "instant" | "quick";
+    63→  compact?: boolean;
+    64→  onSuccess: (result: PlaceOrderResult & { orderNumber: string; phone: string }) => void;
+    65→  onCancel?: () => void;
+    66→}
+    67→
+    68→const PAYMENT_ICON: Record<string, React.ReactNode> = {
+    69→  COD: <Banknote className="h-[1.15rem] w-[1.15rem] text-forest-700" />,
+    70→  BKASH: <Wallet className="h-[1.15rem] w-[1.15rem] text-terracotta-600" />,
+    71→  NAGAD: <Wallet className="h-[1.15rem] w-[1.15rem] text-gold-600" />,
+    72→  SSLCOMMERZ: <ShieldCheck className="h-[1.15rem] w-[1.15rem] text-forest-700" />,
+    73→};
+    74→
+    75→export function CheckoutForm({
+    76→  items,
+    77→  zones,
+    78→  paymentMethods,
+    79→  freeDeliveryThreshold,
+    80→  referralRules,
+    81→  source,
+    82→  compact = false,
+    83→  onSuccess,
+    84→  onCancel,
+    85→}: CheckoutFormProps) {
+    86→  /* ── Customer fields ── */
+    87→  const [name, setName] = useState("");
+    88→  const [phone, setPhone] = useState("");
+    89→  const [address, setAddress] = useState("");
+    90→  const [note, setNote] = useState("");
+    91→
+    92→  /* ── Phone-based customer recognition ── */
+    93→  const [lookupState, setLookupState] = useState<"idle" | "loading" | "found" | "none">("idle");
+    94→  const [rewardBalance, setRewardBalance] = useState(0);
+    95→  const [redeemReward, setRedeemReward] = useState(false);
+    96→  const lookupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    97→  const nameDirty = useRef(false);
+    98→  const addressDirty = useRef(false);
+    99→
+   100→  /* ── Delivery zone ── */
+   101→  const [zoneId, setZoneId] = useState<string>(zones[0]?.id ?? "");
+   102→  const selectedZone = zones.find((z) => z.id === zoneId) ?? zones[0];
+   103→
+   104→  /* ── Coupon ── */
+   105→  const [couponInput, setCouponInput] = useState("");
+   106→  const [coupon, setCoupon] = useState<AppliedCoupon | null>(null);
+   107→  const [couponChecking, setCouponChecking] = useState(false);
+   108→
+   109→  /* ── Referral ── */
+   110→  const [referralCode, setReferralCode] = useState("");
+   111→
+   112→  /* ── Payment ── */
+   113→  const [paymentCode, setPaymentCode] = useState<string>(paymentMethods[0]?.code ?? "COD");
+   114→  const [trxId, setTrxId] = useState("");
+   115→  const [senderNumber, setSenderNumber] = useState("");
+   116→  const selectedPayment = paymentMethods.find((m) => m.code === paymentCode);
+   117→
+   118→  /* ── Submit ── */
+   119→  const [submitting, setSubmitting] = useState(false);
+   120→  const [error, setError] = useState<string | null>(null);
+   121→  const [showSummaryDetail, setShowSummaryDetail] = useState(false);
+   122→
+   123→  const subtotal = useMemo(
+   124→    () => items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
+   125→    [items]
+   126→  );
+   127→
+   128→  const couponDiscount = coupon?.discountAmount ?? 0;
+   129→  const referralDiscount = useMemo(() => {
+   130→    if (!referralCode.trim()) return 0;
+   131→    if (subtotal < referralRules.minOrder) return 0;
+   132→    return referralRules.refereeDiscountType === "PERCENTAGE"
+   133→      ? Math.round((subtotal * referralRules.refereeDiscountValue) / 100)
+   134→      : referralRules.refereeDiscountValue;
+   135→  }, [referralCode, subtotal, referralRules]);
+   136→
+   137→  const threshold = selectedZone?.freeDeliveryThreshold ?? freeDeliveryThreshold;
+   138→  const rawDelivery = selectedZone?.charge ?? 0;
+   139→  const deliveryCharge = subtotal >= threshold ? 0 : rawDelivery;
+   140→
+   141→  const rewardDiscount = useMemo(() => {
+   142→    if (!redeemReward || rewardBalance <= 0) return 0;
+   143→    const remaining = subtotal - couponDiscount - referralDiscount;
+   144→    return Math.max(0, Math.min(rewardBalance, remaining));
+   145→  }, [redeemReward, rewardBalance, subtotal, couponDiscount, referralDiscount]);
+   146→
+   147→  const total = Math.max(0, subtotal + deliveryCharge - couponDiscount - referralDiscount - rewardDiscount);
+   148→  const freeDeliveryRemaining = Math.max(0, threshold - subtotal);
+   149→
+   150→  /* ── Debounced phone lookup (prefill + reward balance detection) ── */
+   151→  useEffect(() => {
+   152→    if (lookupTimer.current) clearTimeout(lookupTimer.current);
+   153→    const normalized = normalizeBDPhone(phone);
+   154→    if (!isValidBDPhone(phone) || !normalized) {
+   155→      setLookupState("idle");
+   156→      setRewardBalance(0);
+   157→      setRedeemReward(false);
+   158→      return;
+   159→    }
+   160→    lookupTimer.current = setTimeout(async () => {
+   161→      setLookupState("loading");
+   162→      try {
+   163→        const result = await lookupCustomerByPhone(normalized);
+   164→        if (result.found && !result.blocked) {
+   165→          setLookupState("found");
+   166→          setRewardBalance(result.rewardBalance ?? 0);
+   167→          if (!nameDirty.current && result.name) setName((current) => current || result.name!);
+   168→          if (!addressDirty.current && result.address) setAddress((current) => current || result.address!);
+   169→          toast.info("স্বাগতম! আপনার তথ্য অটো-ফিল করা হয়েছে।", {
+   170→            description: (result.rewardBalance ?? 0) > 0
+   171→              ? `রিওয়ার্ড ব্যালেন্স ${formatBDT(result.rewardBalance ?? 0)} — চেকআউটে ব্যবহার করুন।`
+   172→              : undefined,
+   173→          });
+   174→        } else {
+   175→          setLookupState(result.found ? "idle" : "none");
+   176→          setRewardBalance(0);
+   177→          setRedeemReward(false);
+   178→        }
+   179→      } catch {
+   180→        setLookupState("idle");
+   181→      }
+   182→    }, 500);
+   183→    return () => {
+   184→      if (lookupTimer.current) clearTimeout(lookupTimer.current);
+   185→    };
+   186→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   187→  }, [phone]);
+   188→
+   189→  /* ── Coupon apply ── */
+   190→  const handleApplyCoupon = async () => {
+   191→    if (!couponInput.trim()) {
+   192→      toast.error("কুপন কোড লিখুন।");
+   193→      return;
+   194→    }
+   195→    setCouponChecking(true);
+   196→    try {
+   197→      const result = await validateCoupon(couponInput.trim(), subtotal);
+   198→      if (result.ok && result.coupon) {
+   199→        setCoupon(result.coupon);
+   200→        toast.success(`কুপন প্রয়োগ হয়েছে — ${formatBDT(result.coupon.discountAmount)} ছাড়!`);
+   201→      } else {
+   202→        setCoupon(null);
+   203→        toast.error(result.error ?? "কুপনটি প্রযোজ্য নয়।");
+   204→      }
+   205→    } finally {
+   206→      setCouponChecking(false);
+   207→    }
+   208→  };
+   209→
+   210→  /* ── Submit ── */
+   211→  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+   212→    e.preventDefault();
+   213→    setError(null);
+   214→
+   215→    if (!name.trim() || name.trim().length < 3) return fail("সম্পূর্ণ নাম লিখুন।");
+   216→    const normalizedPhone = normalizeBDPhone(phone);
+   217→    if (!normalizedPhone) return fail("সঠিক মোবাইল নম্বর দিন (যেমন: 01712345678)।");
+   218→    if (!address.trim() || address.trim().length < 10) return fail("সম্পূর্ণ ঠিকানা লিখুন (থানা/উপজেলা সহ)।");
+   219→    if (!zoneId) return fail("ডেলিভারি এলাকা নির্বাচন করুন।");
+   220→    if ((paymentCode === "BKASH" || paymentCode === "NAGAD") && trxId.trim().length < 4) {
+   221→      return fail(`${paymentCode === "BKASH" ? "বিকাশ" : "নগদ"} TrxID লিখুন (SMS থেকে)।`);
+   222→    }
+   223→
+   224→    setSubmitting(true);
+   225→    try {
+   226→      const result = await placeOrder({
+   227→        items: items.map((i) => ({
+   228→          productId: i.productId,
+   229→          variantId: i.variantId,
+   230→          quantity: i.quantity,
+   231→          unitPrice: i.unitPrice,
+   232→        })),
+   233→        customerName: name.trim(),
+   234→        phone: normalizedPhone,
+   235→        address: address.trim(),
+   236→        zoneId,
+   237→        paymentCode: paymentCode as "COD" | "BKASH" | "NAGAD" | "SSLCOMMERZ",
+   238→        paymentTrxId: trxId.trim() || null,
+   239→        paymentSenderNumber: senderNumber.trim() || null,
+   240→        couponCode: coupon?.code ?? null,
+   241→        referralCode: referralCode.trim() || null,
+   242→        redeemReward,
+   243→        customerNote: note.trim() || null,
+   244→      });
+   245→      if (!result.ok || !result.orderNumber) {
+   246→        setError(result.error ?? "অর্ডার নেওয়া যায়নি — আবার চেষ্টা করুন।");
+   247→        toast.error(result.error ?? "অর্ডার নেওয়া যায়নি।");
+   248→        return;
+   249→      }
+   250→      onSuccess({ ...result, orderNumber: result.orderNumber, phone: normalizedPhone });
+   251→    } catch {
+   252→      setError("অপ্রত্যাশিত সমস্যা — আবার চেষ্টা করুন বা কল করুন।");
+   253→    } finally {
+   254→      setSubmitting(false);
+   255→    }
+   256→  };
+   257→
+   258→  function fail(message: string) {
+   259→    setError(message);
+   260→    toast.error(message);
+   261→    return;
+   262→  }
+   263→
+   264→  const manualPayment = paymentCode === "BKASH" || paymentCode === "NAGAD";
+   265→
+   266→  return (
+   267→    <form onSubmit={handleSubmit} className={cn("flex flex-col gap-4", compact && "gap-3")}>
+   268→      {/* ── Items summary (compact in drawer) ── */}
+   269→      <div className="rounded-lg border border-cream-200 bg-cream-50/60 p-3">
+   270→        <div className={cn("space-y-2", items.length > 3 && "max-h-44 overflow-y-auto scrollbar-thin")}>
+   271→          {items.map((item) => (
+   272→            <div key={`${item.productId}-${item.variantId ?? "base"}`} className="flex items-center gap-2.5">
+   273→              <ProductImage
+   274→                src={item.imageUrl}
+   275→                alt={item.productName}
+   276→                seed={item.productId}
+   277→                className="h-10 w-10 shrink-0 rounded-md"
+   278→                iconClassName="h-4 w-4"
+   279→              />
+   280→              <div className="min-w-0 flex-1">
+   281→                <p className="truncate text-xs font-semibold">{item.productName}</p>
+   282→                {item.variantTitle && <p className="truncate text-[11px] text-muted-foreground">{item.variantTitle}</p>}
+   283→              </div>
+   284→              <div className="text-right">
+   285→                <p className="text-xs font-bold text-forest-800">{formatBDT(item.unitPrice * item.quantity)}</p>
+   286→                <p className="text-[11px] text-muted-foreground">× {item.quantity}</p>
+   287→              </div>
+   288→            </div>
+   289→          ))}
+   290→        </div>
+   291→      </div>
+   292→
+   293→      {/* ── Customer info ── */}
+   294→      <div className="grid gap-3">
+   295→        <div className="grid gap-1.5">
+   296→          <Label htmlFor="co-name" className="text-sm font-semibold">
+   297→            আপনার নাম <span className="text-terracotta-600">*</span>
+   298→          </Label>
+   299→          <Input
+   300→            id="co-name"
+   301→            value={name}
+   302→            onChange={(e) => {
+   303→              nameDirty.current = true;
+   304→              setName(e.target.value);
+   305→            }}
+   306→            placeholder="যেমন: মোঃ রহিম উদ্দিন"
+   307→            autoComplete="name"
+   308→            required
+   309→            className="h-11 bg-card"
+   310→          />
+   311→        </div>
+   312→        <div className="grid gap-1.5">
+   313→          <Label htmlFor="co-phone" className="text-sm font-semibold">
+   314→            মোবাইল নম্বর <span className="text-terracotta-600">*</span>
+   315→          </Label>
+   316→          <div className="relative">
+   317→            <Phone className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+   318→            <Input
+   319→              id="co-phone"
+   320→              value={phone}
+   321→              onChange={(e) => setPhone(e.target.value)}
+   322→              placeholder="01XXXXXXXXX"
+   323→              inputMode="numeric"
+   324→              autoComplete="tel"
+   325→              required
+   326→              className="h-11 bg-card pl-9"
+   327→            />
+   328→            {lookupState === "loading" && (
+   329→              <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+   330→            )}
+   331→            {lookupState === "found" && (
+   332→              <Check className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-forest-600" />
+   333→            )}
+   334→          </div>
+   335→          {lookupState === "found" && rewardBalance > 0 && (
+   336→            <div className="mt-1 flex items-start gap-2 rounded-lg border border-gold-200 bg-gold-50 p-2.5">
+   337→              <Checkbox
+   338→                id="co-redeem"
+   339→                checked={redeemReward}
+   340→                onCheckedChange={(v) => setRedeemReward(v === true)}
+   341→                className="mt-0.5"
+   342→              />
+   343→              <Label htmlFor="co-redeem" className="cursor-pointer text-xs leading-relaxed text-forest-900">
+   344→                <Gift className="mr-1 inline h-3.5 w-3.5 text-gold-600" />
+   345→                রিওয়ার্ড ব্যালেন্স <strong>{formatBDT(rewardBalance)}</strong> ব্যবহার করুন
+   346→                (এই অর্ডারে ছাড়: <strong>{formatBDT(rewardDiscount)}</strong>)
+   347→              </Label>
+   348→            </div>
+   349→          )}
+   350→          <p className="text-[11px] text-muted-foreground">
+   351→            অ্যাকাউন্ট খোলার দরকার নেই — নম্বর দিলেই অর্ডার নিব ও ট্র্যাক করতে পারবেন।
+   352→          </p>
+   353→        </div>
+   354→        <div className="grid gap-1.5">
+   355→          <Label htmlFor="co-address" className="text-sm font-semibold">
+   356→            সম্পূর্ণ ঠিকানা <span className="text-terracotta-600">*</span>
+   357→          </Label>
+   358→          <Textarea
+   359→            id="co-address"
+   360→            value={address}
+   361→            onChange={(e) => {
+   362→              addressDirty.current = true;
+   363→              setAddress(e.target.value);
+   364→            }}
+   365→            placeholder="বাড়ি/ফ্ল্যাট, রোড, এলাকা, থানা/উপজেলা, জেলা"
+   366→            rows={compact ? 2 : 3}
+   367→            required
+   368→            className="resize-none bg-card"
+   369→          />
+   370→        </div>
+   371→      </div>
+   372→
+   373→      {/* ── Delivery zone ── */}
+   374→      <div className="grid gap-1.5">
+   375→        <Label className="text-sm font-semibold">
+   376→          <MapPin className="mr-1 inline h-4 w-4 text-terracotta-600" />
+   377→          ডেলিভারি এলাকা <span className="text-terracotta-600">*</span>
+   378→        </Label>
+   379→        <RadioGroup value={zoneId} onValueChange={setZoneId} className="grid gap-2">
+   380→          {zones.map((zone) => {
+   381→            const zoneThreshold = zone.freeDeliveryThreshold ?? freeDeliveryThreshold;
+   382→            const freeHere = subtotal >= zoneThreshold;
+   383→            return (
+   384→              <label
+   385→                key={zone.id}
+   386→                className={cn(
+   387→                  "flex cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors",
+   388→                  zoneId === zone.id ? "border-forest-600 bg-forest-50" : "border-cream-200 bg-card hover:border-cream-300"
+   389→                )}
+   390→              >
+   391→                <RadioGroupItem value={zone.id} id={`zone-${zone.id}`} />
+   392→                <div className="flex-1">
+   393→                  <p className="text-sm font-semibold">{zone.nameBn ?? zone.name}</p>
+   394→                  {zone.estimatedDays && <p className="text-[11px] text-muted-foreground">সময়: {zone.estimatedDays}</p>}
+   395→                </div>
+   396→                <span className={cn("text-sm font-bold", freeHere ? "text-forest-600" : "text-foreground")}>
+   397→                  {freeHere ? "ফ্রি" : formatBDT(zone.charge)}
+   398→                </span>
+   399→              </label>
+   400→            );
+   401→          })}
+   402→        </RadioGroup>
+   403→        {freeDeliveryRemaining > 0 && (
+   404→          <p className="text-[11px] font-medium text-terracotta-700">
+   405→            <Truck className="mr-1 inline h-3.5 w-3.5" />
+   406→            আরও {formatBDT(freeDeliveryRemaining)} এর পণ্য যোগ করলেই ফ্রি ডেলিভারি!
+   407→          </p>
+   408→        )}
+   409→        {freeDeliveryRemaining === 0 && (
+   410→          <p className="text-[11px] font-semibold text-forest-700">
+   411→            <Check className="mr-1 inline h-3.5 w-3.5" />
+   412→            অভিনন্দন! ডেলিভারি চার্জ ফ্রি 🎉
+   413→          </p>
+   414→        )}
+   415→      </div>
+   416→
+   417→      {/* ── Coupon + Referral ── */}
+   418→      <div className="grid gap-3 rounded-lg border border-dashed border-cream-300 p-3 sm:grid-cols-2">
+   419→        <div className="grid gap-1.5">
+   420→          <Label htmlFor="co-coupon" className="text-sm font-semibold">
+   421→            <BadgePercent className="mr-1 inline h-4 w-4 text-terracotta-600" />
+   422→            কুপন কোড
+   423→          </Label>
+   424→          {coupon ? (
+   425→            <div className="flex items-center justify-between rounded-md border border-forest-200 bg-forest-50 px-3 py-2">
+   426→              <span className="text-xs font-bold text-forest-800">
+   427→                {coupon.code} — {formatBDT(coupon.discountAmount)} ছাড়
+   428→              </span>
+   429→              <button
+   430→                type="button"
+   431→                onClick={() => setCoupon(null)}
+   432→                aria-label="কুপন সরান"
+   433→                className="text-muted-foreground hover:text-destructive"
+   434→              >
+   435→                <X className="h-4 w-4" />
+   436→              </button>
+   437→            </div>
+   438→          ) : (
+   439→            <div className="flex gap-2">
+   440→              <Input
+   441→                id="co-coupon"
+   442→                value={couponInput}
+   443→                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+   444→                placeholder="FIRST10"
+   445→                className="h-10 bg-card uppercase"
+   446→              />
+   447→              <Button
+   448→                type="button"
+   449→                variant="outline"
+   450→                size="sm"
+   451→                onClick={handleApplyCoupon}
+   452→                disabled={couponChecking}
+   453→                className="h-10 shrink-0 px-3"
+   454→              >
+   455→                {couponChecking ? <Loader2 className="h-4 w-4 animate-spin" /> : "প্রয়োগ"}
+   456→              </Button>
+   457→            </div>
+   458→          )}
+   459→        </div>
+   460→        <div className="grid gap-1.5">
+   461→          <Label htmlFor="co-referral" className="text-sm font-semibold">
+   462→            <Gift className="mr-1 inline h-4 w-4 text-gold-600" />
+   463→            রেফারেল কোড (ঐচ্ছিক)
+   464→          </Label>
+   465→          <Input
+   466→            id="co-referral"
+   467→            value={referralCode}
+   468→            onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+   469→            placeholder="KHATI-XX0000"
+   470→            className="h-10 bg-card uppercase"
+   471→          />
+   472→          {referralCode.trim() && subtotal >= referralRules.minOrder && (
+   473→            <p className="text-[11px] font-medium text-forest-700">
+   474→              বন্ধুর কোড ব্যবহারে ছাড় ≈ {formatBDT(referralDiscount)}
+   475→            </p>
+   476→          )}
+   477→          {referralCode.trim() && subtotal < referralRules.minOrder && (
+   478→            <p className="text-[11px] text-muted-foreground">
+   479→              রেফারেল ছাড়ের জন্য ন্যূনতম {formatBDT(referralRules.minOrder)} অর্ডার দরকার।
+   480→            </p>
+   481→          )}
+   482→        </div>
+   483→      </div>
+   484→
+   485→      {/* ── Payment method ── */}
+   486→      <div className="grid gap-1.5">
+   487→        <Label className="text-sm font-semibold">
+   488→          <Wallet className="mr-1 inline h-4 w-4 text-terracotta-600" />
+   489→          পেমেন্ট পদ্ধতি <span className="text-terracotta-600">*</span>
+   490→        </Label>
+   491→        <RadioGroup value={paymentCode} onValueChange={setPaymentCode} className="grid gap-2 sm:grid-cols-2">
+   492→          {paymentMethods.map((method) => (
+   493→            <label
+   494→              key={method.id}
+   495→              className={cn(
+   496→                "flex cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors",
+   497→                paymentCode === method.code
+   498→                  ? "border-forest-600 bg-forest-50"
+   499→                  : "border-cream-200 bg-card hover:border-cream-300",
+   500→                method.isOnline && "opacity-60"
+   501→              )}
+   502→            >
+   503→              <RadioGroupItem value={method.code} id={`pay-${method.code}`} disabled={method.isOnline} />
+   504→              <div className="flex-1">
+   505→                <p className="flex items-center gap-1.5 text-sm font-semibold">
+   506→                  {PAYMENT_ICON[method.code]}
+   507→                  {method.nameBn ?? method.name}
+   508→                </p>
+   509→                {method.isOnline && <p className="text-[10px] text-muted-foreground">অনলাইন গেটওয়ে — শীঘ্রই</p>}
+   510→              </div>
+   511→            </label>
+   512→          ))}
+   513→        </RadioGroup>
+   514→
+   515→        {manualPayment && selectedPayment && (
+   516→          <div className="mt-1 grid gap-2.5 rounded-lg border border-gold-200 bg-gold-50/70 p-3">
+   517→            <p className="text-xs leading-relaxed text-forest-900">
+   518→              <strong>নির্দেশনা:</strong> {selectedPayment.instructions ?? `${formatBDT(total)} সেন্ড মানি করুন ${selectedPayment.accountNumber ?? ""} নম্বরে, তারপর TrxID দিন।`}
+   519→            </p>
+   520→            <div className="grid gap-2.5 sm:grid-cols-2">
+   521→              <div className="grid gap-1">
+   522→                <Label htmlFor="co-trx" className="text-xs font-semibold">
+   523→                  TrxID / ট্রানজেকশন আইডি <span className="text-terracotta-600">*</span>
+   524→                </Label>
+   525→                <Input
+   526→                  id="co-trx"
+   527→                  value={trxId}
+   528→                  onChange={(e) => setTrxId(e.target.value.toUpperCase())}
+   529→                  placeholder="যেমন: 8N7HK2M1"
+   530→                  className="h-10 bg-card uppercase"
+   531→                />
+   532→              </div>
+   533→              <div className="grid gap-1">
+   534→                <Label htmlFor="co-sender" className="text-xs font-semibold">
+   535→                  যে নম্বর থেকে পাঠিয়েছেন
+   536→                </Label>
+   537→                <Input
+   538→                  id="co-sender"
+   539→                  value={senderNumber}
+   540→                  onChange={(e) => setSenderNumber(e.target.value)}
+   541→                  placeholder="01XXXXXXXXX"
+   542→                  inputMode="numeric"
+   543→                  className="h-10 bg-card"
+   544→                />
+   545→              </div>
+   546→            </div>
+   547→          </div>
+   548→        )}
+   549→      </div>
+   550→
+   551→      {/* ── Order note ── */}
+   552→      <div className="grid gap-1.5">
+   553→        <Label htmlFor="co-note" className="text-sm font-semibold">
+   554→          অর্ডার নোট (ঐচ্ছিক)
+   555→        </Label>
+   556→        <Input
+   557→          id="co-note"
+   558→          value={note}
+   559→          onChange={(e) => setNote(e.target.value)}
+   560→          placeholder="যেমন: বিকাল ৫টার পরে ডেলিভারি দিন"
+   561→          className="h-10 bg-card"
+   562→        />
+   563→      </div>
+   564→
+   565→      {/* ── Live order summary ── */}
+   566→      <div className="rounded-lg border border-cream-200 bg-card p-3">
+   567→        <button
+   568→          type="button"
+   569→          onClick={() => setShowSummaryDetail((v) => !v)}
+   570→          className="flex w-full items-center justify-between"
+   571→          aria-expanded={showSummaryDetail}
+   572→        >
+   573→          <span className="text-sm font-semibold">অর্ডার সামারি</span>
+   574→          <span className="flex items-center gap-1 text-sm font-bold text-forest-800">
+   575→            {formatBDT(total)}
+   576→            <ChevronDown className={cn("h-4 w-4 transition-transform", showSummaryDetail && "rotate-180")} />
+   577→          </span>
+   578→        </button>
+   579→        {showSummaryDetail && (
+   580→          <dl className="mt-2 space-y-1.5 border-t border-dashed border-cream-200 pt-2 text-xs">
+   581→            <div className="flex justify-between">
+   582→              <dt className="text-muted-foreground">পণ্যের মূল্য</dt>
+   583→              <dd className="font-semibold">{formatBDT(subtotal)}</dd>
+   584→            </div>
+   585→            {couponDiscount > 0 && (
+   586→              <div className="flex justify-between text-forest-700">
+   587→                <dt>কুপন ছাড় {coupon && `(${coupon.code})`}</dt>
+   588→                <dd className="font-semibold">−{formatBDT(couponDiscount)}</dd>
+   589→              </div>
+   590→            )}
+   591→            {referralDiscount > 0 && (
+   592→              <div className="flex justify-between text-forest-700">
+   593→                <dt>রেফারেল ছাড়</dt>
+   594→                <dd className="font-semibold">−{formatBDT(referralDiscount)}</dd>
+   595→              </div>
+   596→            )}
+   597→            {rewardDiscount > 0 && (
+   598→              <div className="flex justify-between text-forest-700">
+   599→                <dt>রিওয়ার্ড ব্যালেন্স</dt>
+   600→                <dd className="font-semibold">−{formatBDT(rewardDiscount)}</dd>
+   601→              </div>
+   602→            )}
+   603→            <div className="flex justify-between">
+   604→              <dt className="text-muted-foreground">
+   605→                ডেলিভারি {selectedZone && `(${selectedZone.nameBn ?? selectedZone.name})`}
+   606→              </dt>
+   607→              <dd className={cn("font-semibold", deliveryCharge === 0 && "text-forest-700")}>
+   608→                {deliveryCharge === 0 ? "ফ্রি" : formatBDT(deliveryCharge)}
+   609→              </dd>
+   610→            </div>
+   611→            <div className="flex justify-between border-t border-cream-200 pt-1.5 text-sm">
+   612→              <dt className="font-bold">সর্বমোট</dt>
+   613→              <dd className="font-bold text-forest-800">{formatBDT(total)}</dd>
+   614→            </div>
+   615→          </dl>
+   616→        )}
+   617→      </div>
+   618→
+   619→      {error && (
+   620→        <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive">
+   621→          {error}
+   622→        </p>
+   623→      )}
+   624→
+   625→      {/* ── 1-Click confirm ── */}
+   626→      <Button
+   627→        type="submit"
+   628→        size="lg"
+   629→        disabled={submitting || items.length === 0}
+   630→        className="h-14 gap-2 bg-terracotta-600 py-4 text-base font-bold shadow-lifted hover:bg-terracotta-700"
+   631→      >
+   632→        {submitting ? (
+   633→          <>
+   634→            <Loader2 className="h-5 w-5 animate-spin" />
+   635→            অর্ডার প্রসেস হচ্ছে...
+   636→          </>
+   637→        ) : (
+   638→          <>
+   639→            <Lock className="h-5 w-5" />
+   640→            অর্ডার কনফার্ম করুন — {formatBDT(total)}
+   641→          </>
+   642→        )}
+   643→      </Button>
+   644→      <p className="text-center text-[11px] leading-relaxed text-muted-foreground">
+   645→        কনফার্ম করলে আমাদের টিম কল দিয়ে অর্ডার নিশ্চিত করবে। ১০০% খাঁটি পণ্য না পেলে{" "}
+   646→        <Link href="/track-order" className="font-semibold text-forest-700 underline">
+   647→          টাকা ফেরত
+   648→        </Link>{" "}
+   649→        গ্যারান্টি।
+   650→      </p>
+   651→
+   652→      {onCancel && (
+   653→        <Button type="button" variant="ghost" onClick={onCancel} className="self-center text-sm">
+   654→          ← কার্টে ফিরে যান
+   655→        </Button>
+   656→      )}
+   657→    </form>
+   658→  );
+   659→}
+   660→

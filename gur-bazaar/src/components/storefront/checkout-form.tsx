@@ -33,6 +33,7 @@ import {
   type PlaceOrderResult,
 } from "@/lib/storefront/actions/orders";
 import { formatBDT, isValidBDPhone, normalizeBDPhone } from "@/lib/format";
+import { trackEvent, newEventId } from "@/lib/tracking/client";
 import type { AppliedCoupon, CheckoutItem, StorePaymentMethod, StoreZone } from "@/lib/storefront/types";
 import { cn } from "@/lib/utils";
 
@@ -118,6 +119,8 @@ export function CheckoutForm({
   /* ── Submit ── */
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** InitiateCheckout fires once per form mount (both Instant & Quick Checkout) */
+  const initiateFiredRef = useRef(false);
   const [showSummaryDetail, setShowSummaryDetail] = useState(false);
 
   const subtotal = useMemo(
@@ -223,6 +226,28 @@ export function CheckoutForm({
 
     setSubmitting(true);
     try {
+      // Unified tracking: InitiateCheckout fires on the first successful
+      // submit interaction (throttled per form mount); Purchase reuses the
+      // SAME event_id — it goes to the pixel here and is guaranteed
+      // server-side inside placeOrder via `trackingEventId`.
+      const initiateFired = initiateFiredRef.current;
+      const trackingEventId = newEventId();
+      if (!initiateFired) {
+        initiateFiredRef.current = true;
+        trackEvent("InitiateCheckout", {
+          value: items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
+          currency: "BDT",
+          contents: items.map((i) => ({
+            id: i.sku ?? i.productId,
+            quantity: i.quantity,
+            item_price: i.unitPrice,
+          })),
+          content_ids: items.map((i) => i.sku ?? i.productId),
+          content_type: "product",
+          num_items: items.reduce((sum, i) => sum + i.quantity, 0),
+        });
+      }
+
       const result = await placeOrder({
         items: items.map((i) => ({
           productId: i.productId,
@@ -241,12 +266,30 @@ export function CheckoutForm({
         referralCode: referralCode.trim() || null,
         redeemReward,
         customerNote: note.trim() || null,
+        trackingEventId,
       });
       if (!result.ok || !result.orderNumber) {
         setError(result.error ?? "অর্ডার নেওয়া যায়নি — আবার চেষ্টা করুন।");
         toast.error(result.error ?? "অর্ডার নেওয়া যায়নি।");
         return;
       }
+
+      // Client-side Purchase — server dispatch uses the same trackingEventId
+      // inside placeOrder for Meta CAPI deduplication.
+      trackEvent("Purchase", {
+        value: result.total ?? 0,
+        currency: "BDT",
+        contents: items.map((i) => ({
+          id: i.sku ?? i.productId,
+          quantity: i.quantity,
+          item_price: i.unitPrice,
+        })),
+        content_ids: items.map((i) => i.sku ?? i.productId),
+        content_type: "product",
+        num_items: items.reduce((sum, i) => sum + i.quantity, 0),
+        order_id: result.orderNumber,
+      }, { eventId: trackingEventId });
+
       onSuccess({ ...result, orderNumber: result.orderNumber, phone: normalizedPhone });
     } catch {
       setError("অপ্রত্যাশিত সমস্যা — আবার চেষ্টা করুন বা কল করুন।");
