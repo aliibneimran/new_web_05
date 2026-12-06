@@ -6,16 +6,35 @@ Full-stack e-commerce platform for an organic artisanal food brand in Bangladesh
 
 ---
 
-## Phase 1 Status (Foundation)
+## Phase Status
+
+### Phase 1 — Foundation (done)
 
 - [x] Next.js 15 App Router structure, warm-organic Tailwind design system, shadcn/ui base kit
-- [x] Complete normalized Prisma schema — 26 models (RBAC, catalog, variants, orders, marketing, couriers, tracking)
+- [x] Complete normalized Prisma schema — 28 models (RBAC, catalog, variants, orders, marketing, couriers, tracking)
 - [x] `lib/prisma.ts` singleton (pgbouncer-safe) + Supabase browser/server/admin clients + Storage upload helper (`media` bucket)
 - [x] RBAC guards (`requireStaff`, `requirePermission`) + session middleware + audit `ActivityLog`
 - [x] `/admin/login` (staff) and `/login` (customer) — Supabase Auth, Zod-validated, Bangla-first UX
 - [x] Idempotent seed: Super Admin, 4 system roles, 17 permissions, categories, 6 products with weight variants, zones, payment methods, settings, coupons, flash campaign
-- [ ] Phase 2 — storefront, product pages, embedded instant checkout, cart drawer
-- [ ] Phase 3–5 — orders/referral, admin dashboard + POS, marketing engine, couriers, pixels/tracking
+
+### Phase 2 — Admin Shell, Product Management, Landing Builder & Inventory (done)
+
+- [x] `/admin` shell: permission-aware collapsible sidebar (desktop icon-rail + mobile Sheet), header, `(dashboard)` route group (`/admin/login` stays outside)
+- [x] Admin overview dashboard: live Prisma KPIs (revenue/orders/customers/low-stock), Recharts revenue+orders chart (14d, Dhaka tz), order-source donut (30d), low-stock widget, recent orders
+- [x] `/admin/categories` — CRUD, Supabase Storage image, 2-level parent→child nesting, guard rails (children/products block delete)
+- [x] `/admin/brands` — CRUD with logo upload & website link
+- [x] `/admin/attributes` — CRUD for attributes & values (Weight: 500gm/1kg/2kg), variant-usage protection
+- [x] `/admin/products` — list with search/category/status(low)/pagination, active toggle, delete (order-records safe)
+- [x] `/admin/products/new` & `/admin/products/[id]/edit` — tabbed form: general, multi-image uploader (alt text, primary, reorder), variant matrix generator (SKU/price/cost/stock/threshold/variant-image/default, bulk fill, combo-preserving regeneration), SEO
+- [x] **Landing Page Content Builder** tab: hero highlights, bullet benefits, trust points (icon picker), purity/process steps, nutritional benefits, embedded video URL, FAQs → structured JSON on `Product.landingContent`
+- [x] `/admin/inventory` — variant-level stock table (search + low/out filters), atomic restock modal (Purchase / Damage / Return / Manual correction → `prisma.$transaction` + `InventoryLog`), per-row history dialog, full movement-log tab with filters & pagination
+- [x] `POST /api/admin/upload` — permission-gated multipart upload to `media` bucket
+
+### Upcoming
+
+- [ ] Storefront core — home, catalog, `/product/[slug]` landing renderer, embedded instant checkout, cart drawer (no `/checkout` route by design)
+- [ ] Orders / wishlist / referral / order tracking
+- [ ] Order management + POS, marketing engine, couriers (Steadfast/Pathao/RedX), payments config, reports, staff & settings, pixels/tracking
 
 ---
 
@@ -83,7 +102,9 @@ npm run dev     # http://localhost:3000
 
 ## Architecture Notes
 
-- **No `/checkout` route exists by design** — checkout is embedded on `/product/[slug]` (Instant Checkout) and inside the slide-over Cart Drawer (Quick Checkout). Built in Phase 2.
+- **No `/checkout` route exists by design** — checkout is embedded on `/product/[slug]` (Instant Checkout) and inside the slide-over Cart Drawer (Quick Checkout). Built in the storefront phase.
+- **Inventory integrity:** every stock change goes through `adjustStock` / `saveProduct` inside `prisma.$transaction` with a signed `InventoryLog` row (`stockAfter` snapshot). VARIABLE products keep a denormalized `stockQty` rollup (sum of variants) on the product row.
+- **Variant matching:** variants are diffed by sorted `attributeValueIds` combo, so regenerating the matrix preserves price/stock edits of unchanged combos.
 - **Prisma transactions** wrap every order creation, inventory deduction and referral settlement (`dbTransaction` helper in `lib/prisma.ts`).
 - **RBAC:** Supabase Auth = identity; `User` + `Role` + `Permission` rows = authorization. `requireStaff()` guards pages, `requirePermission()` guards server actions. Every admin action lands in `ActivityLog`.
 - **Storage:** all images go to the public Supabase bucket `media` via `lib/supabase/storage.ts` (`uploadMedia`, `deleteMedia`, `getPublicUrl`, `ensureMediaBucket`).
@@ -93,19 +114,29 @@ npm run dev     # http://localhost:3000
 ## Project Structure
 
 ```
-prisma/            schema.prisma (26 models) + seed.ts
+prisma/            schema.prisma (28 models) + seed.ts
 src/
-  app/             App Router pages (/, /login, /admin, /admin/login)
+  app/
+    admin/
+      (dashboard)/   admin shell pages: dashboard, categories, brands,
+                     attributes, products (+new/[id]/edit), inventory
+      login/         staff login (outside the shell)
+    api/admin/upload image upload → Supabase media bucket
   components/
-    ui/            shadcn/ui base kit
-    auth/          customer & admin auth forms
-    shared/        logo & shared components
+    admin/           shell, dashboard charts, catalog managers,
+                     product form (+variant editor, landing builder),
+                     inventory stock table
+    ui/              shadcn/ui base kit
+    auth/            customer & admin auth forms
+    shared/          logo & shared components
   lib/
-    prisma.ts      singleton + dbTransaction helper
-    supabase/      client, server, admin, middleware, storage
-    auth/          rbac guards + server actions
-    validations/   Zod schemas (Bangla messages)
-    format.ts      BDT/phone/date helpers
-    constants.ts   statuses, RBAC catalogue, setting keys
-  middleware.ts    Supabase session refresh + /admin gate
+    admin/           queries.ts (aggregations) + actions/ (server actions)
+    prisma.ts        singleton + dbTransaction helper
+    supabase/        client, server, admin, middleware, storage
+    auth/            rbac guards + server actions
+    validations/     Zod schemas (catalog, auth — Bangla messages)
+    landing-content  landing JSON schema + normalizer
+    format.ts        BDT/phone/date helpers
+    constants.ts     statuses, RBAC catalogue, setting keys
+  middleware.ts      Supabase session refresh + /admin gate
 ```
