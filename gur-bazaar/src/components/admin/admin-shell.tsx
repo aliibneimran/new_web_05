@@ -71,15 +71,15 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: "অর্ডার ও কাস্টমার",
     items: [
-      { href: "#", label: "অর্ডার ম্যানেজমেন্ট", icon: ClipboardList, permission: "orders.read", soon: "Phase 3" },
-      { href: "#", label: "পিওএস (POS)", icon: Store, permission: "pos.access", soon: "Phase 4" },
-      { href: "#", label: "কাস্টমার", icon: Users, permission: "customers.read", soon: "Phase 4" },
+      { href: "/admin/orders", label: "অর্ডার ম্যানেজমেন্ট", icon: ClipboardList, permission: "orders.read", match: "/admin/orders" },
+      { href: "/admin/pos", label: "পিওএস (POS)", icon: Store, permission: "pos.access" },
+      { href: "/admin/customers", label: "কাস্টমার", icon: Users, permission: "customers.read", match: "/admin/customers" },
     ],
   },
   {
     title: "মার্কেটিং ও সেটিংস",
     items: [
-      { href: "#", label: "মার্কেটিং ইঞ্জিন", icon: Megaphone, permission: "marketing.read", soon: "Phase 5" },
+      { href: "/admin/marketing", label: "মার্কেটিং ইঞ্জিন", icon: Megaphone, permission: "marketing.read" },
       { href: "#", label: "কুরিয়ার", icon: Truck, permission: "couriers.manage", soon: "Phase 5" },
       { href: "#", label: "রিপোর্ট", icon: BarChart3, permission: "reports.view", soon: "Phase 5" },
       { href: "#", label: "সেটিংস", icon: Settings, permission: "settings.manage", soon: "Phase 5" },

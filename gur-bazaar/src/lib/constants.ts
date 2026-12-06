@@ -20,6 +20,21 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, { bn: string; en: string; 
   RETURNED: { bn: "ফেরত", en: "Returned", color: "bg-terracotta-100 text-terracotta-800 border-terracotta-200" },
 };
 
+/**
+ * Allowed status workflow transitions (admin order management).
+ * CANCELLED / RETURNED are terminal — stock restore & referral reversal
+ * run exactly once when the order enters them.
+ */
+export const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  PENDING: ["CONFIRMED", "CANCELLED"],
+  CONFIRMED: ["PACKAGING", "CANCELLED"],
+  PACKAGING: ["SHIPPED", "CANCELLED"],
+  SHIPPED: ["DELIVERED", "RETURNED"],
+  DELIVERED: ["RETURNED"],
+  CANCELLED: [],
+  RETURNED: [],
+};
+
 /** Timeline order used by /track-order */
 export const ORDER_STATUS_TIMELINE: OrderStatus[] = [
   "PENDING",
@@ -81,6 +96,7 @@ export const STORE_SETTING_KEYS = {
   SOCIAL_TIKTOK: "social_tiktok",
   BRAND_STORY: "brand_story",
   // referral engine
+  REFERRAL_ENABLED: "referral_enabled", // true | false — master switch
   REFERRER_REWARD_TYPE: "referrer_reward_type", // PERCENTAGE | FIXED
   REFERRER_REWARD_VALUE: "referrer_reward_value",
   REFEREE_DISCOUNT_TYPE: "referee_discount_type",

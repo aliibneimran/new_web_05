@@ -1,0 +1,787 @@
+     1→"use server";
+     2→
+     3→import "server-only";
+     4→
+     5→/**
+     6→ * Storefront order actions — phone-first checkout engine.
+     7→ *
+     8→ * placeOrder() runs a SINGLE atomic Prisma transaction that:
+     9→ *   1. re-fetches & re-validates every product/variant (never trusts client prices)
+    10→ *   2. creates/updates the Customer (auto-generates a unique referralCode on first order)
+    11→ *   3. deducts variant/product stock with a conditional atomic UPDATE (race-safe)
+    12→ *      and writes InventoryLog rows
+    13→ *   4. validates + applies coupon / referral discount / reward-balance redemption
+    14→ *   5. creates Order + OrderItems + OrderStatusHistory with a unique order number
+    15→ *
+    16→ * All monetary figures are re-derived server-side from DB prices.
+    17→ */
+    18→
+    19→import { Prisma, PaymentCode, OrderSource } from "@prisma/client";
+    20→import { z } from "zod";
+    21→
+    22→import { dbTransaction, isDatabaseConfigured, prisma } from "@/lib/prisma";
+    23→import { generateOrderNumber, generateReferralCode, normalizeBDPhone } from "@/lib/format";
+    24→import { STORE_SETTING_KEYS } from "@/lib/constants";
+    25→import type { AppliedCoupon, CheckoutItem, ReferralProfile, StoreOrder } from "@/lib/storefront/types";
+    26→
+    27→/* ───────────────────────────── Validation ───────────────────────────── */
+    28→
+    29→const checkoutItemSchema = z.object({
+    30→  productId: z.string().min(1),
+    31→  variantId: z.string().min(1).nullable(),
+    32→  quantity: z.number().int().min(1).max(99),
+    33→  // display price sent by the client — used ONLY for the no-database preview
+    34→  // estimate; real orders always re-price from the database inside the transaction
+    35→  unitPrice: z.number().min(0).optional(),
+    36→});
+    37→
+    38→/**
+    39→ * Validation schema — internal (non-async exports are not allowed in
+    40→ * "use server" files; client components receive PlaceOrderInput type only).
+    41→ */
+    42→const placeOrderSchema = z.object({
+    43→  items: z.array(checkoutItemSchema).min(1, "কার্ট খালি — অন্তত একটি পণ্য নিন।").max(30),
+    44→  customerName: z.string().trim().min(3, "সম্পূর্ণ নাম লিখুন (কমপক্ষে ৩ অক্ষর)।").max(120),
+    45→  phone: z
+    46→    .string()
+    47→    .trim()
+    48→    .refine((v) => normalizeBDPhone(v) !== null, "সঠিক মোবাইল নম্বর দিন (যেমন: 01712345678)।"),
+    49→  address: z.string().trim().min(10, "সম্পূর্ণ ঠিকানা লিখুন (কমপক্ষে ১০ অক্ষর)।").max(500),
+    50→  zoneId: z.string().min(1, "ডেলিভারি এলাকা নির্বাচন করুন।"),
+    51→  paymentCode: z.enum(["COD", "BKASH", "NAGAD", "SSLCOMMERZ"]),
+    52→  paymentTrxId: z.string().trim().max(60).optional().nullable(),
+    53→  paymentSenderNumber: z.string().trim().max(20).optional().nullable(),
+    54→  couponCode: z.string().trim().max(40).optional().nullable(),
+    55→  referralCode: z.string().trim().max(40).optional().nullable(),
+    56→  redeemReward: z.boolean().default(false),
+    57→  customerNote: z.string().trim().max(500).optional().nullable(),
+    58→});
+    59→
+    60→export type PlaceOrderInput = z.infer<typeof placeOrderSchema>;
+    61→
+    62→export interface PlaceOrderResult {
+    63→  ok: boolean;
+    64→  error?: string;
+    65→  orderNumber?: string;
+    66→  total?: number;
+    67→  /** true when the database is not configured — preview returns a simulated order */
+    68→  demo?: boolean;
+    69→  /** payment instructions to show on the thank-you screen (manual bKash/Nagad) */
+    70→  paymentInstructions?: string | null;
+    71→}
+    72→
+    73→export interface CouponCheckResult {
+    74→  ok: boolean;
+    75→  error?: string;
+    76→  coupon?: AppliedCoupon;
+    77→}
+    78→
+    79→export interface PhoneLookupResult {
+    80→  found: boolean;
+    81→  name?: string;
+    82→  address?: string;
+    83→  zoneName?: string;
+    84→  rewardBalance?: number;
+    85→  hasRewardBalance?: boolean;
+    86→  blocked?: boolean;
+    87→}
+    88→
+    89→/* ─────────────────────────── Helpers ─────────────────────────────── */
+    90→
+    91→function money(n: number): number {
+    92→  return Math.round(n);
+    93→}
+    94→
+    95→/** Unique referral code with collision-safe retry (appends phone digits). */
+    96→async function generateUniqueReferralCode(name: string, phone: string, tx: Prisma.TransactionClient): Promise<string> {
+    97→  for (let attempt = 0; attempt < 6; attempt++) {
+    98→    const candidate =
+    99→      attempt === 0
+   100→        ? generateReferralCode(name, phone)
+   101→        : `${generateReferralCode(name, phone).slice(0, 14)}${Math.floor(10 + Math.random() * 90)}`;
+   102→    const clash = await tx.customer.findUnique({ where: { referralCode: candidate }, select: { id: true } });
+   103→    if (!clash) return candidate;
+   104→  }
+   105→  return `KHATI-${phone.slice(-6)}${Math.floor(100 + Math.random() * 900)}`;
+   106→}
+   107→
+   108→class OrderError extends Error {
+   109→  constructor(message: string) {
+   110→    super(message);
+   111→    this.name = "OrderError";
+   112→  }
+   113→}
+   114→
+   115→/* ────────────────── Phone lookup (prefill + reward balance) ────────────────── */
+   116→
+   117→export async function lookupCustomerByPhone(rawPhone: string): Promise<PhoneLookupResult> {
+   118→  const phone = normalizeBDPhone(rawPhone);
+   119→  if (!phone || !isDatabaseConfigured()) return { found: false };
+   120→
+   121→  try {
+   122→    const customer = await prisma.customer.findUnique({
+   123→      where: { phone },
+   124→      select: { name: true, address: true, zone: true, rewardBalance: true, isBlocked: true },
+   125→    });
+   126→    if (!customer) return { found: false };
+   127→    if (customer.isBlocked) return { found: true, blocked: true };
+   128→    return {
+   129→      found: true,
+   130→      name: customer.name,
+   131→      address: customer.address ?? undefined,
+   132→      zoneName: customer.zone ?? undefined,
+   133→      rewardBalance: customer.rewardBalance,
+   134→      hasRewardBalance: customer.rewardBalance >= 50,
+   135→    };
+   136→  } catch (error) {
+   137→    console.error("[storefront] lookupCustomerByPhone:", error);
+   138→    return { found: false };
+   139→  }
+   140→}
+   141→
+   142→/* ────────────────────────── Coupon validation ─────────────────────────── */
+   143→
+   144→export async function validateCoupon(rawCode: string, subtotal: number): Promise<CouponCheckResult> {
+   145→  const code = rawCode.trim().toUpperCase();
+   146→  if (!code) return { ok: false, error: "কুপন কোড লিখুন।" };
+   147→  if (!isDatabaseConfigured()) {
+   148→    // Demo coupons mirror the seed
+   149→    if (code === "FIRST10" && subtotal >= 500) {
+   150→      return { ok: true, coupon: { code, description: "প্রথম অর্ডারে ১০% ছাড় (সর্বোচ্চ ১০০৳)", discountType: "PERCENTAGE", value: 10, discountAmount: Math.min(subtotal * 0.1, 100) } };
+   151→    }
+   152→    if (code === "GUR50" && subtotal >= 1000) {
+   153→      return { ok: true, coupon: { code, description: "১,০০০৳+ অর্ডারে ৫০৳ ফ্ল্যাট ছাড়", discountType: "FIXED", value: 50, discountAmount: 50 } };
+   154→    }
+   155→    return { ok: false, error: "ডেমো কুপন: FIRST10 (৫০০৳+) বা GUR50 (১,০০০৳+) ব্যবহার করুন।" };
+   156→  }
+   157→
+   158→  try {
+   159→    const coupon = await prisma.coupon.findUnique({ where: { code } });
+   160→    if (!coupon || !coupon.isActive) return { ok: false, error: "কুপন কোডটি সঠিক নয় বা নিষ্ক্রিয়।" };
+   161→    const now = new Date();
+   162→    if (coupon.startsAt && coupon.startsAt > now) return { ok: false, error: "কুপনটি এখনো চালু হয়নি।" };
+   163→    if (coupon.expiresAt && coupon.expiresAt < now) return { ok: false, error: "কুপনটির মেয়াদ শেষ হয়ে গেছে।" };
+   164→    if (coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit) return { ok: false, error: "কুপনটির ব্যবহার সীমা শেষ।" };
+   165→    if (subtotal < coupon.minOrderAmount) {
+   166→      return { ok: false, error: `এই কুপনের জন্য ন্যূনতম ৳${coupon.minOrderAmount} মূল্যের অর্ডার দরকার।` };
+   167→    }
+   168→    let discountAmount = 0;
+   169→    if (coupon.discountType === "PERCENTAGE") {
+   170→      discountAmount = Math.min((subtotal * coupon.value) / 100, coupon.maxDiscountAmount ?? Number.MAX_SAFE_INTEGER);
+   171→    } else if (coupon.discountType === "FIXED") {
+   172→      discountAmount = coupon.value;
+   173→    } else {
+   174→      // FREE_SHIPPING → handled at order level; preview shows the intent
+   175→      return { ok: true, coupon: { code: coupon.code, description: coupon.description, discountType: coupon.discountType, value: coupon.value, discountAmount: 0 } };
+   176→    }
+   177→    return {
+   178→      ok: true,
+   179→      coupon: {
+   180→        code: coupon.code,
+   181→        description: coupon.description,
+   182→        discountType: coupon.discountType,
+   183→        value: coupon.value,
+   184→        discountAmount: money(discountAmount),
+   185→      },
+   186→    };
+   187→  } catch (error) {
+   188→    console.error("[storefront] validateCoupon:", error);
+   189→    return { ok: false, error: "কুপন যাচাই করা যাচ্ছে না — একটু পরে চেষ্টা করুন।" };
+   190→  }
+   191→}
+   192→
+   193→/* ──────────────────────────── Place order ─────────────────────────────── */
+   194→
+   195→export async function placeOrder(rawInput: PlaceOrderInput): Promise<PlaceOrderResult> {
+   196→  const parsed = placeOrderSchema.safeParse(rawInput);
+   197→  if (!parsed.success) {
+   198→    const first = parsed.error.issues[0];
+   199→    return { ok: false, error: first?.message ?? "ফর্মের তথ্য সঠিক নয়।" };
+   200→  }
+   201→  const input = parsed.data;
+   202→  const phone = normalizeBDPhone(input.phone)!;
+   203→
+   204→  // Preview mode without a database → simulate a successful order so the
+   205→  // full flow stays testable. Production (DATABASE_URL set) always hits the
+   206→  // atomic transaction below.
+   207→  if (!isDatabaseConfigured()) {
+   208→    const demoTotal =
+   209→      input.items.reduce((sum, i) => sum + (i.unitPrice ?? 500) * i.quantity, 0) + 60;
+   210→    return {
+   211→      ok: true,
+   212→      demo: true,
+   213→      orderNumber: generateOrderNumber(Math.floor(1 + Math.random() * 40)),
+   214→      total: money(demoTotal),
+   215→      paymentInstructions:
+   216→        input.paymentCode === "BKASH"
+   217→          ? "বিকাশ সেন্ড মানি: 01712-345678"
+   218→          : input.paymentCode === "NAGAD"
+   219→            ? "নগদ সেন্ড মানি: 01812-345678"
+   220→            : null,
+   221→    };
+   222→  }
+   223→
+   224→  try {
+   225→    const result = await dbTransaction(async (tx) => {
+   226→      /* 1 ── Re-fetch & validate items (authoritative pricing + stock) */
+   227→      const productIds = input.items.map((i) => i.productId);
+   228→      const products = await tx.product.findMany({
+   229→        where: { id: { in: productIds }, isActive: true },
+   230→        select: {
+   231→          id: true, name: true, nameBn: true, slug: true, sku: true, type: true,
+   232→          unit: true, stockQty: true, costPrice: true, regularPrice: true, salePrice: true,
+   233→          variants: {
+   234→            where: { isActive: true },
+   235→            select: {
+   236→              id: true, sku: true, title: true, regularPrice: true, salePrice: true,
+   237→              costPrice: true, stockQty: true, imageUrl: true,
+   238→            },
+   239→          },
+   240→        },
+   241→      });
+   242→      const productMap = new Map(products.map((p) => [p.id, p]));
+   243→
+   244→      type ResolvedLine = {
+   245→        productId: string; variantId: string | null; productName: string; variantTitle: string | null;
+   246→        sku: string | null; imageUrl: string | null; unitPrice: number; regularPrice: number;
+   247→        costPrice: number | null; quantity: number; currentStock: number;
+   248→      };
+   249→      const lines: ResolvedLine[] = input.items.map((item) => {
+   250→        const product = productMap.get(item.productId);
+   251→        if (!product) throw new OrderError("একটি পণ্য আর পাওয়া যাচ্ছে না — কার্ট আপডেট করুন।");
+   252→
+   253→        if (product.type === "VARIABLE") {
+   254→          const variant = item.variantId ? product.variants.find((v) => v.id === item.variantId) : undefined;
+   255→          if (!variant) throw new OrderError(`"${product.nameBn}" এর ভ্যারিয়েন্ট নির্বাচন করুন।`);
+   256→          if (variant.stockQty < item.quantity) {
+   257→            throw new OrderError(`"${product.nameBn} — ${variant.title}" স্টকে মাত্র ${variant.stockQty} পিস আছে।`);
+   258→          }
+   259→          return {
+   260→            productId: product.id, variantId: variant.id, productName: product.nameBn,
+   261→            variantTitle: variant.title, sku: variant.sku, imageUrl: variant.imageUrl,
+   262→            unitPrice: variant.salePrice ?? variant.regularPrice, regularPrice: variant.regularPrice,
+   263→            costPrice: variant.costPrice ?? product.costPrice, quantity: item.quantity, currentStock: variant.stockQty,
+   264→          };
+   265→        }
+   266→        if (product.stockQty < item.quantity) {
+   267→          throw new OrderError(`"${product.nameBn}" স্টকে মাত্র ${product.stockQty} পিস আছে।`);
+   268→        }
+   269→        return {
+   270→          productId: product.id, variantId: null, productName: product.nameBn, variantTitle: null,
+   271→          sku: product.sku, imageUrl: null, unitPrice: product.salePrice ?? product.regularPrice,
+   272→          regularPrice: product.regularPrice, costPrice: product.costPrice, quantity: item.quantity,
+   273→          currentStock: product.stockQty,
+   274→        };
+   275→      });
+   276→
+   277→      const subtotal = money(lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0));
+   278→
+   279→      /* 2 ── Delivery zone */
+   280→      const zone = await tx.deliveryZone.findFirst({ where: { id: input.zoneId, isActive: true } });
+   281→      if (!zone) throw new OrderError("ডেলিভারি এলাকা সঠিক নয় — আবার নির্বাচন করুন।");
+   282→
+   283→      /* 3 ── Coupon (validate + consume usage) */
+   284→      let couponDiscount = 0;
+   285→      let couponId: string | null = null;
+   286→      let couponCode: string | null = null;
+   287→      if (input.couponCode) {
+   288→        const coupon = await tx.coupon.findUnique({ where: { code: input.couponCode.trim().toUpperCase() } });
+   289→        const now = new Date();
+   290→        const valid =
+   291→          coupon && coupon.isActive &&
+   292→          (!coupon.startsAt || coupon.startsAt <= now) &&
+   293→          (!coupon.expiresAt || coupon.expiresAt >= now) &&
+   294→          (coupon.usageLimit === null || coupon.usedCount < coupon.usageLimit) &&
+   295→          subtotal >= coupon.minOrderAmount;
+   296→        if (!valid) throw new OrderError("কুপন কোডটি প্রযোজ্য নয়।");
+   297→        couponDiscount =
+   298→          coupon.discountType === "PERCENTAGE"
+   299→            ? money(Math.min((subtotal * coupon.value) / 100, coupon.maxDiscountAmount ?? Number.MAX_SAFE_INTEGER))
+   300→            : coupon.discountType === "FIXED"
+   301→              ? coupon.value
+   302→              : 0; // FREE_SHIPPING
+   303→        couponId = coupon.id;
+   304→        couponCode = coupon.code;
+   305→        await tx.coupon.update({ where: { id: coupon.id }, data: { usedCount: { increment: 1 } } });
+   306→      }
+   307→
+   308→      /* 4 ── Referral (referee discount now · referrer reward credited on DELIVERED) */
+   309→      let referralDiscount = 0;
+   310→      let referralCodeUsed: string | null = null;
+   311→      let referrerCustomer: { id: string } | null = null;
+   312→      let referrerRewardAmount = 0;
+   313→      if (input.referralCode) {
+   314→        const rules = await loadReferralRulesTx(tx);
+   315→        const code = input.referralCode.trim().toUpperCase();
+   316→        const referrer = await tx.customer.findUnique({
+   317→          where: { referralCode: code },
+   318→          select: { id: true, phone: true, isBlocked: true },
+   319→        });
+   320→        if (!referrer || referrer.isBlocked) throw new OrderError("রেফারেল কোডটি সঠিক নয়।");
+   321→        if (referrer.phone === phone) throw new OrderError("নিজের রেফারেল কোড ব্যবহার করা যাবে না।");
+   322→        if (subtotal < rules.minOrder) {
+   323→          throw new OrderError(`রেফারেল ছাড়ের জন্য ন্যূনতম ৳${rules.minOrder} অর্ডার দরকার।`);
+   324→        }
+   325→        referralCodeUsed = code;
+   326→        referrerCustomer = { id: referrer.id };
+   327→        referralDiscount =
+   328→          rules.refereeDiscountType === "PERCENTAGE"
+   329→            ? money((subtotal * rules.refereeDiscountValue) / 100)
+   330→            : money(rules.refereeDiscountValue);
+   331→        referrerRewardAmount =
+   332→          rules.referrerRewardType === "PERCENTAGE"
+   333→            ? money((subtotal * rules.referrerRewardValue) / 100)
+   334→            : money(rules.referrerRewardValue);
+   335→      }
+   336→
+   337→      /* 5 ── Customer (create or update · unique referral code on first order) */
+   338→      const existingCustomer = await tx.customer.findUnique({
+   339→        where: { phone },
+   340→        select: { id: true, name: true, address: true, rewardBalance: true, isBlocked: true, referralCode: true },
+   341→      });
+   342→      if (existingCustomer?.isBlocked) throw new OrderError("এই নম্বরে অর্ডার গ্রহণ বর্তমানে বন্ধ আছে — সহায়তার জন্য কল করুন।");
+   343→
+   344→      let customer: { id: string; rewardBalance: number };
+   345→      if (existingCustomer) {
+   346→        customer = { id: existingCustomer.id, rewardBalance: existingCustomer.rewardBalance };
+   347→        await tx.customer.update({
+   348→          where: { id: existingCustomer.id },
+   349→          data: { name: input.customerName, address: input.address },
+   350→        });
+   351→      } else {
+   352→        const newReferralCode = await generateUniqueReferralCode(input.customerName, phone, tx);
+   353→        const created = await tx.customer.create({
+   354→          data: {
+   355→            name: input.customerName,
+   356→            phone,
+   357→            address: input.address,
+   358→            zone: zone.name,
+   359→            referralCode: newReferralCode,
+   360→          },
+   361→          select: { id: true, rewardBalance: true },
+   362→        });
+   363→        customer = created;
+   364→      }
+   365→
+   366→      /* 6 ── Reward balance redemption (atomic decrement, capped by balance) */
+   367→      let rewardDiscount = 0;
+   368→      if (input.redeemReward && customer.rewardBalance > 0) {
+   369→        const grossBeforeReward = subtotal + zone.charge - couponDiscount - referralDiscount;
+   370→        const redeemable = Math.min(customer.rewardBalance, Math.max(0, grossBeforeReward));
+   371→        if (redeemable > 0) {
+   372→          const updated = await tx.customer.updateMany({
+   373→            where: { id: customer.id, rewardBalance: { gte: redeemable } },
+   374→            data: { rewardBalance: { decrement: redeemable } },
+   375→          });
+   376→          if (updated.count === 1) rewardDiscount = money(redeemable);
+   377→        }
+   378→      }
+   379→
+   380→      /* 7 ── Order number (unique, retry on collision) */
+   381→      const dhakaToday = new Date(Date.now() + 6 * 60 * 60 * 1000); // UTC+6 wall clock
+   382→      const startOfDay = new Date(dhakaToday);
+   383→      startOfDay.setUTCHours(0, 0, 0, 0);
+   384→      startOfDay.setTime(startOfDay.getTime() - 6 * 60 * 60 * 1000);
+   385→      let orderNumber = "";
+   386→      for (let attempt = 0; attempt < 6; attempt++) {
+   387→        const seq = (await tx.order.count({ where: { createdAt: { gte: startOfDay } } })) + 1 + attempt;
+   388→        const candidate = generateOrderNumber(seq, dhakaToday);
+   389→        const clash = await tx.order.findUnique({ where: { orderNumber: candidate }, select: { id: true } });
+   390→        if (!clash) { orderNumber = candidate; break; }
+   391→      }
+   392→      if (!orderNumber) orderNumber = `${generateOrderNumber(9999, dhakaToday)}-${Date.now().toString(36).toUpperCase()}`;
+   393→
+   394→      /* 8 ── Payment method row */
+   395→      const paymentMethod = await tx.paymentMethod.findUnique({ where: { code: input.paymentCode as PaymentCode } });
+   396→
+   397→      /* 9 ── Totals */
+   398→      const total = Math.max(
+   399→        0,
+   400→        money(subtotal + zone.charge - couponDiscount - referralDiscount - rewardDiscount)
+   401→      );
+   402→
+   403→      /* 10 ── Race-safe stock deduction + InventoryLog rows */
+   404→      for (const line of lines) {
+   405→        if (line.variantId) {
+   406→          const updated = await tx.productVariant.updateMany({
+   407→            where: { id: line.variantId, stockQty: { gte: line.quantity } },
+   408→            data: { stockQty: { decrement: line.quantity }, soldCount: { increment: line.quantity } },
+   409→          });
+   410→          if (updated.count !== 1) {
+   411→            throw new OrderError(`"${line.productName}" স্টক আপডেট করা যায়নি — স্টক শেষ হয়ে যেতে পারে। পরিমাণ কমিয়ে চেষ্টা করুন।`);
+   412→          }
+   413→          await tx.inventoryLog.create({
+   414→            data: {
+   415→              productId: line.productId,
+   416→              variantId: line.variantId,
+   417→              type: "SALE",
+   418→              quantity: -line.quantity,
+   419→              stockAfter: line.currentStock - line.quantity,
+   420→              referenceType: "ORDER",
+   421→              referenceId: orderNumber,
+   422→              note: `অনলাইন অর্ডার ${orderNumber}`,
+   423→            },
+   424→          });
+   425→        } else {
+   426→          const updated = await tx.product.updateMany({
+   427→            where: { id: line.productId, stockQty: { gte: line.quantity } },
+   428→            data: { stockQty: { decrement: line.quantity }, soldCount: { increment: line.quantity } },
+   429→          });
+   430→          if (updated.count !== 1) {
+   431→            throw new OrderError(`"${line.productName}" স্টক আপডেট করা যায়নি। পরিমাণ কমিয়ে চেষ্টা করুন।`);
+   432→          }
+   433→          await tx.inventoryLog.create({
+   434→            data: {
+   435→              productId: line.productId,
+   436→              type: "SALE",
+   437→              quantity: -line.quantity,
+   438→              stockAfter: line.currentStock - line.quantity,
+   439→              referenceType: "ORDER",
+   440→              referenceId: orderNumber,
+   441→              note: `অনলাইন অর্ডার ${orderNumber}`,
+   442→            },
+   443→          });
+   444→        }
+   445→      }
+   446→
+   447→      /* 11 ── Order + items + history */
+   448→      const order = await tx.order.create({
+   449→        data: {
+   450→          orderNumber,
+   451→          customerId: customer.id,
+   452→          customerName: input.customerName,
+   453→          customerPhone: phone,
+   454→          customerAddress: input.address,
+   455→          deliveryZoneId: zone.id,
+   456→          deliveryZoneName: zone.name,
+   457→          deliveryCharge: zone.charge,
+   458→          subtotal,
+   459→          discountAmount: couponDiscount,
+   460→          couponId,
+   461→          couponCode,
+   462→          referralCodeUsed,
+   463→          referralDiscount,
+   464→          rewardDiscount,
+   465→          total,
+   466→          paymentMethodId: paymentMethod?.id,
+   467→          paymentMethodCode: input.paymentCode as PaymentCode,
+   468→          paymentStatus: input.paymentCode === "COD" ? "PENDING" : "ADVANCED",
+   469→          paymentTrxId: input.paymentTrxId || null,
+   470→          paymentSenderNumber: input.paymentSenderNumber || null,
+   471→          status: "PENDING",
+   472→          source: OrderSource.WEBSITE,
+   473→          customerNote: input.customerNote || null,
+   474→          items: {
+   475→            create: lines.map((l) => ({
+   476→              productId: l.productId,
+   477→              variantId: l.variantId,
+   478→              productName: l.productName,
+   479→              variantTitle: l.variantTitle,
+   480→              sku: l.sku,
+   481→              unitPrice: l.unitPrice,
+   482→              costPrice: l.costPrice,
+   483→              quantity: l.quantity,
+   484→              subtotal: money(l.unitPrice * l.quantity),
+   485→            })),
+   486→          },
+   487→        },
+   488→        select: { id: true },
+   489→      });
+   490→
+   491→      await tx.orderStatusHistory.create({
+   492→        data: {
+   493→          orderId: order.id,
+   494→          previousStatus: null,
+   495→          newStatus: "PENDING",
+   496→          note: "ওয়েবসাইট থেকে অর্ডার গৃহীত",
+   497→        },
+   498→      });
+   499→
+   500→      /* 12 ── Referral log (reward credited automatically on DELIVERED) */
+   501→      if (referrerCustomer && referralCodeUsed) {
+   502→        await tx.referralLog.create({
+   503→          data: {
+   504→            orderId: order.id,
+   505→            referrerCustomerId: referrerCustomer.id,
+   506→            refereeCustomerId: customer.id,
+   507→            refereePhone: phone,
+   508→            referralCode: referralCodeUsed,
+   509→            rewardType: referrerRewardAmount > 0 ? "FIXED" : "FIXED",
+   510→            rewardValue: referrerRewardAmount,
+   511→            rewardAmount: 0, // credited to referrer.rewardBalance when order hits DELIVERED
+   512→            status: "PENDING",
+   513→          },
+   514→        });
+   515→      }
+   516→
+   517→      /* 13 ── Customer aggregates */
+   518→      await tx.customer.update({
+   519→        where: { id: customer.id },
+   520→        data: { totalOrders: { increment: 1 } },
+   521→      });
+   522→
+   523→      return { orderNumber, total };
+   524→    });
+   525→
+   526→    const instructions =
+   527→      input.paymentCode === "BKASH" || input.paymentCode === "NAGAD"
+   528→        ? (await prisma.paymentMethod.findUnique({ where: { code: input.paymentCode as PaymentCode }, select: { instructions: true } }))?.instructions ?? null
+   529→        : null;
+   530→
+   531→    return { ok: true, orderNumber: result.orderNumber, total: result.total, paymentInstructions: instructions };
+   532→  } catch (error) {
+   533→    if (error instanceof OrderError) return { ok: false, error: error.message };
+   534→    console.error("[storefront] placeOrder failed:", error);
+   535→    return { ok: false, error: "অর্ডার নেওয়া যায়নি — অনুগ্রহ করে আবার চেষ্টা করুন বা কল করুন।" };
+   536→  }
+   537→}
+   538→
+   539→/** Referral rules loader usable inside a transaction. */
+   540→async function loadReferralRulesTx(tx: Prisma.TransactionClient) {
+   541→  const rows = await tx.storeSetting.findMany({
+   542→    where: {
+   543→      key: {
+   544→        in: [
+   545→          STORE_SETTING_KEYS.REFEREE_DISCOUNT_TYPE,
+   546→          STORE_SETTING_KEYS.REFEREE_DISCOUNT_VALUE,
+   547→          STORE_SETTING_KEYS.REFERRER_REWARD_TYPE,
+   548→          STORE_SETTING_KEYS.REFERRER_REWARD_VALUE,
+   549→          STORE_SETTING_KEYS.REFERRAL_MIN_ORDER,
+   550→        ],
+   551→      },
+   552→    },
+   553→    select: { key: true, value: true },
+   554→  });
+   555→  const map = new Map(rows.map((r) => [r.key, r.value]));
+   556→  const num = (k: string, fb: number) => {
+   557→    const v = map.get(k);
+   558→    const n = typeof v === "number" ? v : Number(v);
+   559→    return Number.isFinite(n) && n >= 0 ? n : fb;
+   560→  };
+   561→  const str = (k: string, fb: string) => {
+   562→    const v = map.get(k);
+   563→    return typeof v === "string" && v ? v : fb;
+   564→  };
+   565→  return {
+   566→    refereeDiscountType: str(STORE_SETTING_KEYS.REFEREE_DISCOUNT_TYPE, "PERCENTAGE") === "FIXED" ? "FIXED" : "PERCENTAGE",
+   567→    refereeDiscountValue: num(STORE_SETTING_KEYS.REFEREE_DISCOUNT_VALUE, 5),
+   568→    referrerRewardType: str(STORE_SETTING_KEYS.REFERRER_REWARD_TYPE, "FIXED") === "PERCENTAGE" ? "PERCENTAGE" : "FIXED",
+   569→    referrerRewardValue: num(STORE_SETTING_KEYS.REFERRER_REWARD_VALUE, 50),
+   570→    minOrder: num(STORE_SETTING_KEYS.REFERRAL_MIN_ORDER, 500),
+   571→  };
+   572→}
+   573→
+   574→/* ─────────────────────────── Order tracking ───────────────────────────── */
+   575→
+   576→function mapOrder(order: Prisma.OrderGetPayload<{ include: { items: true } }>, estimatedNote?: string | null): StoreOrder {
+   577→  return {
+   578→    id: order.id,
+   579→    orderNumber: order.orderNumber,
+   580→    customerName: order.customerName,
+   581→    customerPhone: order.customerPhone,
+   582→    customerAddress: order.customerAddress,
+   583→    deliveryZoneName: order.deliveryZoneName,
+   584→    deliveryCharge: order.deliveryCharge,
+   585→    subtotal: order.subtotal,
+   586→    discountAmount: order.discountAmount,
+   587→    couponCode: order.couponCode,
+   588→    referralDiscount: order.referralDiscount,
+   589→    rewardDiscount: order.rewardDiscount,
+   590→    total: order.total,
+   591→    paymentMethodCode: order.paymentMethodCode,
+   592→    paymentStatus: order.paymentStatus,
+   593→    paymentTrxId: order.paymentTrxId,
+   594→    status: order.status,
+   595→    source: order.source,
+   596→    customerNote: order.customerNote,
+   597→    createdAt: order.createdAt.toISOString(),
+   598→    estimatedDeliveryNote: estimatedNote ?? null,
+   599→    items: order.items.map((i) => ({
+   600→      productName: i.productName,
+   601→      variantTitle: i.variantTitle,
+   602→      sku: i.sku,
+   603→      imageUrl: i.imageUrl,
+   604→      unitPrice: i.unitPrice,
+   605→      quantity: i.quantity,
+   606→      subtotal: i.subtotal,
+   607→    })),
+   608→  };
+   609→}
+   610→
+   611→export interface TrackOrderResult {
+   612→  ok: boolean;
+   613→  error?: string;
+   614→  order?: StoreOrder;
+   615→  demo?: boolean;
+   616→}
+   617→
+   618→export async function trackOrder(rawOrderNumber: string): Promise<TrackOrderResult> {
+   619→  const orderNumber = rawOrderNumber.trim().toUpperCase();
+   620→  if (!orderNumber) return { ok: false, error: "অর্ডার নম্বর লিখুন (যেমন: KB-260101-0001)।" };
+   621→
+   622→  if (!isDatabaseConfigured()) {
+   623→    // Demo: render a realistic shipped order so the timeline is testable
+   624→    return {
+   625→      ok: true,
+   626→      demo: true,
+   627→      order: {
+   628→        id: "demo-track",
+   629→        orderNumber: orderNumber,
+   630→        customerName: "রহিম উদ্দিন",
+   631→        customerPhone: "01812345678",
+   632→        customerAddress: "বাড়ি ২৪, লেন ৩, মিরপুর ডিওএইচএস, ঢাকা-১২১৬",
+   633→        deliveryZoneName: "Inside Dhaka",
+   634→        deliveryCharge: 60,
+   635→        subtotal: 1030,
+   636→        discountAmount: 100,
+   637→        couponCode: "FIRST10",
+   638→        referralDiscount: 0,
+   639→        rewardDiscount: 0,
+   640→        total: 990,
+   641→        paymentMethodCode: "COD",
+   642→        paymentStatus: "PENDING",
+   643→        paymentTrxId: null,
+   644→        status: "SHIPPED",
+   645→        source: "WEBSITE",
+   646→        customerNote: null,
+   647→        createdAt: new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString(),
+   648→        estimatedDeliveryNote: "আজকের মধ্যে ডেলিভারি হওয়ার সম্ভাবনা",
+   649→        items: [
+   650→          { productName: "খেজুরের পাটালি গুড়", variantTitle: "৫০০ গ্রাম", sku: "KB-GUR-PAT-500GM", imageUrl: null, unitPrice: 480, quantity: 1, subtotal: 480 },
+   651→          { productName: "সুন্দরবনের খাঁটি মধু", variantTitle: "২৫০ গ্রাম", sku: "KB-MDH-SUN-250GM", imageUrl: null, unitPrice: 550, quantity: 1, subtotal: 550 },
+   652→        ],
+   653→      },
+   654→    };
+   655→  }
+   656→
+   657→  try {
+   658→    const order = await prisma.order.findUnique({
+   659→      where: { orderNumber },
+   660→      include: { items: true },
+   661→    });
+   662→    if (!order) return { ok: false, error: "এই নম্বরে কোনো অর্ডার পাওয়া যায়নি — নম্বরটি যাচাই করুন।" };
+   663→    const note =
+   664→      order.status === "SHIPPED" ? "কুরিয়ারে হস্তান্তরিত — শীঘ্রই ডেলিভারি হবে"
+   665→      : order.status === "DELIVERED" ? "ডেলিভারি সম্পন্ন — খাঁটি বাজারের সাথে থাকার জন্য ধন্যবাদ"
+   666→      : order.status === "PENDING" ? "অর্ডার গৃহীত — শীঘ্রই কল কনফার্মেশন পাবেন"
+   667→      : null;
+   668→    return { ok: true, order: mapOrder(order, note) };
+   669→  } catch (error) {
+   670→    console.error("[storefront] trackOrder:", error);
+   671→    return { ok: false, error: "অর্ডার খুঁজে দেখা যাচ্ছে না — একটু পরে চেষ্টা করুন।" };
+   672→  }
+   673→}
+   674→
+   675→/* ────────────────────────── My orders (by phone) ───────────────────────── */
+   676→
+   677→export interface MyOrdersResult {
+   678→  ok: boolean;
+   679→  error?: string;
+   680→  demo?: boolean;
+   681→  orders?: StoreOrder[];
+   682→  referral?: ReferralProfile;
+   683→}
+   684→
+   685→export async function getMyOrders(rawPhone: string): Promise<MyOrdersResult> {
+   686→  const phone = normalizeBDPhone(rawPhone);
+   687→  if (!phone) return { ok: false, error: "সঠিক মোবাইল নম্বর দিন (যেমন: 01712345678)।" };
+   688→
+   689→  if (!isDatabaseConfigured()) {
+   690→    return {
+   691→      ok: true,
+   692→      demo: true,
+   693→      orders: [
+   694→        {
+   695→          id: "demo-myorder-1",
+   696→          orderNumber: "KB-260101-0001",
+   697→          customerName: "রহিম উদ্দিন",
+   698→          customerPhone: phone,
+   699→          customerAddress: "বাড়ি ২৪, লেন ৩, মিরপুর ডিওএইচএস, ঢাকা-১২১৬",
+   700→          deliveryZoneName: "Inside Dhaka",
+   701→          deliveryCharge: 60,
+   702→          subtotal: 1030,
+   703→          discountAmount: 100,
+   704→          couponCode: "FIRST10",
+   705→          referralDiscount: 0,
+   706→          rewardDiscount: 0,
+   707→          total: 990,
+   708→          paymentMethodCode: "COD",
+   709→          paymentStatus: "PAID",
+   710→          paymentTrxId: null,
+   711→          status: "DELIVERED",
+   712→          source: "WEBSITE",
+   713→          customerNote: null,
+   714→          createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+   715→          items: [
+   716→            { productName: "খেজুরের পাটালি গুড়", variantTitle: "৫০০ গ্রাম", sku: "KB-GUR-PAT-500GM", imageUrl: null, unitPrice: 480, quantity: 1, subtotal: 480 },
+   717→            { productName: "সুন্দরবনের খাঁটি মধু", variantTitle: "২৫০ গ্রাম", sku: "KB-MDH-SUN-250GM", imageUrl: null, unitPrice: 550, quantity: 1, subtotal: 550 },
+   718→          ],
+   719→        },
+   720→        {
+   721→          id: "demo-myorder-2",
+   722→          orderNumber: "KB-260205-0007",
+   723→          customerName: "রহিম উদ্দিন",
+   724→          customerPhone: phone,
+   725→          customerAddress: "বাড়ি ২৪, লেন ৩, মিরপুর ডিওএইচএস, ঢাকা-১২১৬",
+   726→          deliveryZoneName: "Inside Dhaka",
+   727→          deliveryCharge: 60,
+   728→          subtotal: 499,
+   729→          discountAmount: 0,
+   730→          couponCode: null,
+   731→          referralDiscount: 0,
+   732→          rewardDiscount: 0,
+   733→          total: 559,
+   734→          paymentMethodCode: "BKASH",
+   735→          paymentStatus: "PAID",
+   736→          paymentTrxId: "8N7HK2M1",
+   737→          status: "SHIPPED",
+   738→          source: "WEBSITE",
+   739→          customerNote: null,
+   740→          createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+   741→          items: [
+   742→            { productName: "খাঁটি গরুর ঘি (ঘানি পদ্ধতি)", variantTitle: "২৫০ গ্রাম", sku: "KB-GHI-COW-250GM", imageUrl: null, unitPrice: 499, quantity: 1, subtotal: 499 },
+   743→          ],
+   744→        },
+   745→      ],
+   746→      referral: {
+   747→        name: "রহিম উদ্দিন",
+   748→        phone,
+   749→        referralCode: "KHATI-RU5678",
+   750→        rewardBalance: 150,
+   751→        totalOrders: 12,
+   752→      },
+   753→    };
+   754→  }
+   755→
+   756→  try {
+   757→    const [orders, customer] = await Promise.all([
+   758→      prisma.order.findMany({
+   759→        where: { customerPhone: phone },
+   760→        orderBy: { createdAt: "desc" },
+   761→        take: 30,
+   762→        include: { items: true },
+   763→      }),
+   764→      prisma.customer.findUnique({
+   765→        where: { phone },
+   766→        select: { name: true, referralCode: true, rewardBalance: true, totalOrders: true },
+   767→      }),
+   768→    ]);
+   769→    return {
+   770→      ok: true,
+   771→      orders: orders.map((o) => mapOrder(o)),
+   772→      referral: customer
+   773→        ? {
+   774→            name: customer.name,
+   775→            phone,
+   776→            referralCode: customer.referralCode,
+   777→            rewardBalance: customer.rewardBalance,
+   778→            totalOrders: customer.totalOrders,
+   779→          }
+   780→        : undefined,
+   781→    };
+   782→  } catch (error) {
+   783→    console.error("[storefront] getMyOrders:", error);
+   784→    return { ok: false, error: "অর্ডার হিস্ট্রি লোড করা যাচ্ছে না — একটু পরে চেষ্টা করুন।" };
+   785→  }
+   786→}
+   787→

@@ -313,25 +313,27 @@ export async function placeOrder(rawInput: PlaceOrderInput): Promise<PlaceOrderR
       if (input.referralCode) {
         const rules = await loadReferralRulesTx(tx);
         const code = input.referralCode.trim().toUpperCase();
-        const referrer = await tx.customer.findUnique({
-          where: { referralCode: code },
-          select: { id: true, phone: true, isBlocked: true },
-        });
-        if (!referrer || referrer.isBlocked) throw new OrderError("রেফারেল কোডটি সঠিক নয়।");
-        if (referrer.phone === phone) throw new OrderError("নিজের রেফারেল কোড ব্যবহার করা যাবে না।");
-        if (subtotal < rules.minOrder) {
-          throw new OrderError(`রেফারেল ছাড়ের জন্য ন্যূনতম ৳${rules.minOrder} অর্ডার দরকার।`);
+        if (rules.enabled) {
+          const referrer = await tx.customer.findUnique({
+            where: { referralCode: code },
+            select: { id: true, phone: true, isBlocked: true },
+          });
+          if (!referrer || referrer.isBlocked) throw new OrderError("রেফারেল কোডটি সঠিক নয়।");
+          if (referrer.phone === phone) throw new OrderError("নিজের রেফারেল কোড ব্যবহার করা যাবে না।");
+          if (subtotal < rules.minOrder) {
+            throw new OrderError(`রেফারেল ছাড়ের জন্য ন্যূনতম ৳${rules.minOrder} অর্ডার দরকার।`);
+          }
+          referralCodeUsed = code;
+          referrerCustomer = { id: referrer.id };
+          referralDiscount =
+            rules.refereeDiscountType === "PERCENTAGE"
+              ? money((subtotal * rules.refereeDiscountValue) / 100)
+              : money(rules.refereeDiscountValue);
+          referrerRewardAmount =
+            rules.referrerRewardType === "PERCENTAGE"
+              ? money((subtotal * rules.referrerRewardValue) / 100)
+              : money(rules.referrerRewardValue);
         }
-        referralCodeUsed = code;
-        referrerCustomer = { id: referrer.id };
-        referralDiscount =
-          rules.refereeDiscountType === "PERCENTAGE"
-            ? money((subtotal * rules.refereeDiscountValue) / 100)
-            : money(rules.refereeDiscountValue);
-        referrerRewardAmount =
-          rules.referrerRewardType === "PERCENTAGE"
-            ? money((subtotal * rules.referrerRewardValue) / 100)
-            : money(rules.referrerRewardValue);
       }
 
       /* 5 ── Customer (create or update · unique referral code on first order) */
@@ -542,6 +544,7 @@ async function loadReferralRulesTx(tx: Prisma.TransactionClient) {
     where: {
       key: {
         in: [
+          STORE_SETTING_KEYS.REFERRAL_ENABLED,
           STORE_SETTING_KEYS.REFEREE_DISCOUNT_TYPE,
           STORE_SETTING_KEYS.REFEREE_DISCOUNT_VALUE,
           STORE_SETTING_KEYS.REFERRER_REWARD_TYPE,
@@ -562,7 +565,10 @@ async function loadReferralRulesTx(tx: Prisma.TransactionClient) {
     const v = map.get(k);
     return typeof v === "string" && v ? v : fb;
   };
+  const enabledRaw = map.get(STORE_SETTING_KEYS.REFERRAL_ENABLED);
+  const enabled = enabledRaw === undefined ? true : typeof enabledRaw === "boolean" ? enabledRaw : String(enabledRaw) !== "false";
   return {
+    enabled,
     refereeDiscountType: str(STORE_SETTING_KEYS.REFEREE_DISCOUNT_TYPE, "PERCENTAGE") === "FIXED" ? "FIXED" : "PERCENTAGE",
     refereeDiscountValue: num(STORE_SETTING_KEYS.REFEREE_DISCOUNT_VALUE, 5),
     referrerRewardType: str(STORE_SETTING_KEYS.REFERRER_REWARD_TYPE, "FIXED") === "PERCENTAGE" ? "PERCENTAGE" : "FIXED",

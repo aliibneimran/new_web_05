@@ -44,9 +44,19 @@ Full-stack e-commerce platform for an organic artisanal food brand in Bangladesh
 - [x] `GET /api/search` — debounced header search endpoint (DB + demo fallback)
 - [x] Graceful demo mode everywhere: storefront renders fully with seed-mirroring data when `DATABASE_URL` is not a PostgreSQL URL (preview/first-run), identical view-models
 
+### Phase 4 — Admin Orders, POS, Customers & Marketing Engine (done)
+
+- [x] `/admin/orders` — filterable data table: status tabs with live counts (7 statuses), Order Source filter (Website/POS/Call/Messenger/WhatsApp), Dhaka-timezone date range, search by order#/phone/name, pagination
+- [x] `/admin/orders/[id]` — full detail view: **status workflow updater** (Pending→Confirmed→Packaging→Shipped→Delivered / Cancelled / Returned, terminal states enforced via `ALLOWED_ORDER_TRANSITIONS`), internal notes editor, payment status/paid-amount/TrxID editor, status-history timeline, referral summary card, printable **A4 invoice** & **80mm thermal POS receipt** (`/admin/orders/[id]/print?type=a4|thermal`)
+- [x] **Critical status-change business logic** (single `prisma.$transaction` in `lib/admin/order-engine.ts`): CANCELLED/RETURNED → race-safe stock restore (variant + product rollup) with `InventoryLog` (`ORDER_CANCEL`/`RETURN`), redeemed reward-points refund, referral reversal (CREDITED → balance deduct, PENDING → CANCELLED) and DELIVERED-aggregate undo on return; DELIVERED → `Customer.rewardBalance` credit per referral rules + `ReferralLog` marked `CREDITED` + LTV/success counters + COD auto-`PAID`
+- [x] `/admin/pos` — split-screen terminal: searchable product/variant grid (300 products, stock badges, click-to-add), right-side cart, **customer phone lookup** (auto-prefill, tags, LTV, redeemable `rewardBalance`), Order Source selector (POS/Call/Messenger/WhatsApp), Delivery Zone + charge override, coupon OR manual discount, reward redemption, payment method + TrxID + paid amount, walk-in "fulfill now" (DELIVERED + PAID, instant referral settlement) or CONFIRMED delivery order, success dialog with **instant 80mm receipt print** — whole checkout in one atomic transaction
+- [x] `/admin/customers` + `/admin/customers/[id]` — directory with Total Orders, LTV, delivery-success vs cancel ratio + **fraud/risk badges** (LOW/MEDIUM/HIGH), CRM tags (VIP/Regular/Risky/Blacklisted/Wholesale), block toggle, notes, **manual reward-balance adjustment** (ADD/DEDUCT/SET with mandatory audit reason → `ActivityLog`), referral tree (referred-by, referred customers, earnings log), full order history
+- [x] `/admin/marketing` — tabs for **Campaigns/Flash Sales** (create/edit/toggle/delete with product picker, drives home flash-sale section), **Coupons** (percentage/fixed/free-shipping, min order, max cap, usage & per-user limits, expiry), **Referral Program Settings** (enable/disable master switch stored in `StoreSetting`, referrer reward fixed/%, referee discount, min order value) + full `ReferralLog` table with credited/pending stats; storefront `placeOrder` now honours the enable switch
+- [x] Admin sidebar nav activated for Orders/POS/Customers/Marketing (permission-filtered); RBAC enforced on every action (`orders.manage`, `pos.access`, `customers.read|manage`, `marketing.read|manage`)
+
 ### Upcoming
 
-- [ ] Order management + POS, marketing engine (campaigns/coupons/banners admin), couriers (Steadfast/Pathao/RedX), payments config, reports, staff & settings, pixels/tracking
+- [ ] Couriers (Steadfast/Pathao/RedX consignments), payments config, reports & analytics, staff & role management, store settings UI, Meta Pixel/GA4/GTM tracking admin
 
 ---
 

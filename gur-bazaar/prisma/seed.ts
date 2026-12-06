@@ -906,6 +906,7 @@ async function seedStoreSettings() {
     { key: "social_tiktok", value: "", group: "social", label: "TikTok" },
     { key: "brand_story", value: "২০১৯ সালে চান্দপুরের এক গুড়-কারিগরের পরিবার থেকে যাত্রা শুরু — আজ সারা বাংলাদেশে ২০,০০০+ পরিবার খাঁটি বাজারের নির্ভরতা। আমরা মাঝখানের কোনো ফড়িয়া ছাড়াই সরাসরি উৎপাদকের কাছ থেকে সংগ্রহ করি।", group: "general", label: "ব্র্যান্ড স্টোরি" },
     // referral engine defaults
+    { key: "referral_enabled", value: "true", group: "referral", label: "রেফারেল প্রোগ্রাম চালু (true/false)" },
     { key: "referrer_reward_type", value: "FIXED", group: "referral", label: "রেফারার রিওয়ার্ড টাইপ (PERCENTAGE/FIXED)" },
     { key: "referrer_reward_value", value: 50, group: "referral", label: "রেফারার রিওয়ার্ড পরিমাণ" },
     { key: "referee_discount_type", value: "PERCENTAGE", group: "referral", label: "রেফারি ডিসকাউন্ট টাইপ" },
