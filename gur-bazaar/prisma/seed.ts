@@ -105,8 +105,9 @@ async function seedPermissionsAndRoles() {
   for (const role of ROLES) {
     const dbRole = await prisma.role.upsert({
       where: { name: role.name },
-      create: { name: role.name, nameBn: role.nameBn, description: role.description, isSystem: true },
-      update: { nameBn: role.nameBn, description: role.description },
+      // only SUPER_ADMIN is a locked system role — the rest are editable templates
+      create: { name: role.name, nameBn: role.nameBn, description: role.description, isSystem: role.name === "SUPER_ADMIN" },
+      update: { nameBn: role.nameBn, description: role.description, isSystem: role.name === "SUPER_ADMIN" },
     });
 
     const keys = role.permissions === "*" ? PERMISSIONS.map((p) => p.key) : role.permissions;

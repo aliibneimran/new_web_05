@@ -11,7 +11,7 @@ import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase/c
 import { touchStaffLastLogin, verifyAdminAccess } from "@/lib/auth/actions";
 import { adminLoginSchema } from "@/lib/validations/auth";
 
-export function AdminAuthForm() {
+export function AdminAuthForm({ previewMode = false }: { previewMode?: boolean }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next") ?? "/admin";
@@ -20,6 +20,23 @@ export function AdminAuthForm() {
   const [errors, setErrors] = useState<{ email?: string; password?: string; form?: string }>({});
 
   if (!isSupabaseConfigured()) {
+    if (previewMode) {
+      return (
+        <div className="rounded-lg border border-forest-200 bg-forest-50 p-4 text-sm leading-relaxed text-forest-900">
+          <p className="font-semibold">প্রিভিউ ডেমো মোড সক্রিয়</p>
+          <p className="mt-1">
+            Supabase কনফিগার না থাকায় ব্রিজ মোডে সিনথেটিক সুপার অ্যাডমিন সেশন ব্যবহার হচ্ছে
+            (KB_PREVIEW_MODE=1) — সব /admin মডিউল পরীক্ষা করা যাবে।
+          </p>
+          <a
+            href="/admin"
+            className="mt-3 inline-flex items-center justify-center rounded-md bg-forest-700 px-4 py-2 text-sm font-semibold text-cream-50 hover:bg-forest-800"
+          >
+            ড্যাশবোর্ডে প্রবেশ করুন →
+          </a>
+        </div>
+      );
+    }
     return (
       <div className="rounded-lg border border-gold-300 bg-gold-50 p-4 text-sm leading-relaxed text-gold-900">
         <p className="font-semibold">Supabase কনফিগার করা হয়নি</p>

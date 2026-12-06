@@ -177,6 +177,12 @@ export interface AdminOrderDetail {
     paymentSenderNumber: string | null;
     status: OrderStatus;
     source: OrderSource;
+    // courier
+    courierConfig: { provider: string; name: string } | null;
+    courierTrackingCode: string | null;
+    courierConsignmentId: string | null;
+    courierStatus: string | null;
+    courierSyncedAt: string | null;
     createdAt: string;
     deliveredAt: string | null;
     cancelledAt: string | null;
@@ -228,6 +234,7 @@ export async function getOrderDetail(orderId: string): Promise<AdminOrderDetail>
         include: { changedByUser: { select: { name: true } } },
       },
       referralLog: true,
+      courierConfig: { select: { provider: true, name: true } },
       customer: {
         select: {
           id: true,
@@ -271,6 +278,11 @@ export async function getOrderDetail(orderId: string): Promise<AdminOrderDetail>
       paymentSenderNumber: order.paymentSenderNumber,
       status: order.status,
       source: order.source,
+      courierConfig: order.courierConfig,
+      courierTrackingCode: order.courierTrackingCode,
+      courierConsignmentId: order.courierConsignmentId,
+      courierStatus: order.courierStatus,
+      courierSyncedAt: order.courierSyncedAt?.toISOString() ?? null,
       createdAt: order.createdAt.toISOString(),
       deliveredAt: order.deliveredAt?.toISOString() ?? null,
       cancelledAt: order.cancelledAt?.toISOString() ?? null,

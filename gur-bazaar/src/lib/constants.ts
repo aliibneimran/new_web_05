@@ -102,6 +102,8 @@ export const STORE_SETTING_KEYS = {
   REFEREE_DISCOUNT_TYPE: "referee_discount_type",
   REFEREE_DISCOUNT_VALUE: "referee_discount_value",
   REFERRAL_MIN_ORDER: "referral_min_order",
+  // courier webhook ingestion
+  COURIER_WEBHOOK_SECRET: "courier_webhook_secret",
   // tracking & pixels
   META_PIXEL_ID: "meta_pixel_id",
   META_CAPI_ACCESS_TOKEN: "meta_capi_access_token",

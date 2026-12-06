@@ -4,6 +4,7 @@ import { CartDrawer } from "@/components/storefront/cart-drawer";
 import { FloatingActions } from "@/components/storefront/floating-actions";
 import { SiteFooter } from "@/components/storefront/site-footer";
 import { SiteHeader } from "@/components/storefront/site-header";
+import { TrackingScripts } from "@/components/storefront/tracking-scripts";
 import { getPublicSettings } from "@/lib/storefront/settings";
 import { getDeliveryZones, getPaymentMethods, getStoreCategories } from "@/lib/storefront/queries";
 
@@ -32,6 +33,9 @@ export default async function StorefrontLayout({ children }: { children: React.R
 
   return (
     <div className="flex min-h-screen flex-col">
+      {/* GTM / GA4 / Meta Pixel / TikTok / custom scripts from StoreSetting */}
+      <TrackingScripts />
+
       <SiteHeader
         categories={categories}
         announcementText={settings.announcementText}

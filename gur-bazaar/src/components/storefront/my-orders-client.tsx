@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ClipboardList,
   Copy,
+  CreditCard,
   Gift,
   Loader2,
   Phone,
@@ -38,6 +39,28 @@ export function MyOrdersClient() {
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [paying, setPaying] = useState<string | null>(null);
+
+  /** SSLCommerz "Pay Now" — starts a gateway session for an unpaid order. */
+  const handlePayNow = async (orderId: string) => {
+    setPaying(orderId);
+    try {
+      const res = await fetch("/api/payments/sslcommerz/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: string; redirectUrl?: string };
+      if (json.ok && json.redirectUrl) {
+        window.location.href = json.redirectUrl;
+        return;
+      }
+      toast.error(json.error ?? "পেমেন্ট শুরু করা যায়নি।");
+    } catch {
+      toast.error("নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।");
+    }
+    setPaying(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -256,6 +279,18 @@ export function MyOrdersClient() {
                               লাইভ ট্র্যাক →
                             </Link>
                           </Button>
+                          {order.paymentMethodCode === "SSLCOMMERZ" &&
+                            (order.paymentStatus === "PENDING" || order.paymentStatus === "FAILED") && (
+                            <Button
+                              size="sm"
+                              className="gap-1.5 bg-gold-sheen text-gold-950 hover:bg-gold-400"
+                              disabled={paying !== null}
+                              onClick={() => void handlePayNow(order.id)}
+                            >
+                              {paying === order.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CreditCard className="h-3.5 w-3.5" />}
+                              এখনই পেমেন্ট করুন
+                            </Button>
+                          )}
                         </div>
                       </div>
                     )}

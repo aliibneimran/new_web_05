@@ -37,35 +37,37 @@ export interface StaffSession {
   supabaseUserId: string | null;
 }
 
-/** Cache per-request: multiple guards in one render share a single DB round-trip. */
-export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
-  if (!isSupabaseConfigured() || !isDatabaseConfigured()) return null;
+/**
+ * Preview auth bridge — sandbox/demo fallback ONLY.
+ *
+ * Active when `KB_PREVIEW_MODE=1` is set AND no Supabase env exists, which by
+ * construction can never happen in a real deployment that configured Supabase.
+ * It resolves the seeded SUPER_ADMIN user from the database so reviewers can
+ * browse every /admin module without a live auth provider. Never enable
+ * KB_PREVIEW_MODE in production.
+ */
+export function isPreviewAuthMode(): boolean {
+  return process.env.KB_PREVIEW_MODE === "1" && !isSupabaseConfigured();
+}
 
-  const supabase = await getSupabaseServerClient();
-  if (!supabase) return null;
+interface StaffDbUser {
+  id: string;
+  email: string;
+  name: string;
+  phone: string | null;
+  avatarUrl: string | null;
+  supabaseUserId: string | null;
+  roleId: string;
+  role: {
+    id: string;
+    name: string;
+    nameBn: string | null;
+    description: string | null;
+    permissions: { permission: { id: string; key: string; module: string; action: string; nameBn: string | null } }[];
+  };
+}
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user?.email) return null;
-
-  const dbUser = await prisma.user.findFirst({
-    where: {
-      OR: [{ supabaseUserId: user.id }, { email: user.email.toLowerCase() }],
-    },
-    include: {
-      role: {
-        include: {
-          permissions: {
-            include: { permission: true },
-          },
-        },
-      },
-    },
-  });
-
-  if (!dbUser || !dbUser.isActive) return null;
-
+function toStaffSession(dbUser: StaffDbUser, supabaseUserId: string | null): StaffSession {
   return {
     id: dbUser.id,
     email: dbUser.email,
@@ -88,8 +90,51 @@ export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
         nameBn: permission.nameBn,
       })
     ),
-    supabaseUserId: user.id,
+    supabaseUserId,
   };
+}
+
+const STAFF_USER_INCLUDE = {
+  role: {
+    include: {
+      permissions: {
+        include: { permission: true },
+      },
+    },
+  },
+} as const;
+
+/** Cache per-request: multiple guards in one render share a single DB round-trip. */
+export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
+  if (isPreviewAuthMode()) {
+    if (!isDatabaseConfigured()) return null;
+    const dbUser = await prisma.user.findFirst({
+      where: { isActive: true, role: { name: "SUPER_ADMIN" } },
+      include: STAFF_USER_INCLUDE,
+    });
+    if (!dbUser) return null;
+    return toStaffSession(dbUser, null);
+  }
+
+  if (!isSupabaseConfigured() || !isDatabaseConfigured()) return null;
+
+  const supabase = await getSupabaseServerClient();
+  if (!supabase) return null;
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user?.email) return null;
+
+  const dbUser = await prisma.user.findFirst({
+    where: {
+      OR: [{ supabaseUserId: user.id }, { email: user.email.toLowerCase() }],
+    },
+    include: STAFF_USER_INCLUDE,
+  });
+
+  if (!dbUser || !dbUser.isActive) return null;
+  return toStaffSession(dbUser, user.id);
 });
 
 /** Guard for /admin pages — redirects to login when there is no active staff session. */

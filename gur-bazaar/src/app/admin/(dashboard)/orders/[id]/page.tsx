@@ -20,6 +20,7 @@ import {
 
 import { requireStaff, hasPermission } from "@/lib/auth/rbac";
 import { getOrderDetail } from "@/lib/admin/queries/orders";
+import { prisma } from "@/lib/prisma";
 import {
   ALLOWED_ORDER_TRANSITIONS,
   ORDER_SOURCE_LABELS,
@@ -35,6 +36,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { OrderStatusControl } from "@/components/admin/orders/order-status-control";
 import { OrderInternalNotes, OrderPaymentForm } from "@/components/admin/orders/order-manage-forms";
+import { OrderCourierPanel } from "@/components/admin/orders/order-courier-panel";
 
 export const metadata: Metadata = { title: "অর্ডার ডিটেইল" };
 export const dynamic = "force-dynamic";
@@ -55,6 +57,11 @@ export default async function AdminOrderDetailPage({ params }: { params: Promise
   const order = data.order;
 
   const allowedNext = ALLOWED_ORDER_TRANSITIONS[order.status as OrderStatus] ?? [];
+
+  // active couriers for the 1-click consignment panel
+  const activeCouriers = await prisma.courierConfig
+    .findMany({ where: { isActive: true }, select: { provider: true, name: true } })
+    .catch(() => []);
 
   return (
     <div className="space-y-4">
@@ -378,6 +385,21 @@ export default async function AdminOrderDetailPage({ params }: { params: Promise
               )}
             </CardContent>
           </Card>
+
+          {/* Courier & tracking */}
+          <OrderCourierPanel
+            orderId={order.id}
+            canManage={canManage}
+            activeCouriers={activeCouriers.map((c) => ({ provider: c.provider, name: c.name }))}
+            initial={{
+              provider: order.courierConfig?.provider ?? null,
+              providerName: order.courierConfig?.name ?? null,
+              trackingCode: order.courierTrackingCode,
+              consignmentId: order.courierConsignmentId,
+              courierStatus: order.courierStatus,
+              syncedAt: order.courierSyncedAt,
+            }}
+          />
 
           {/* Referral */}
           {order.referralCodeUsed && (

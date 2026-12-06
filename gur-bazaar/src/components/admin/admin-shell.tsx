@@ -10,6 +10,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   ClipboardList,
+  CreditCard,
   ExternalLink,
   FolderTree,
   LayoutDashboard,
@@ -80,10 +81,11 @@ const NAV_SECTIONS: NavSection[] = [
     title: "মার্কেটিং ও সেটিংস",
     items: [
       { href: "/admin/marketing", label: "মার্কেটিং ইঞ্জিন", icon: Megaphone, permission: "marketing.read" },
-      { href: "#", label: "কুরিয়ার", icon: Truck, permission: "couriers.manage", soon: "Phase 5" },
-      { href: "#", label: "রিপোর্ট", icon: BarChart3, permission: "reports.view", soon: "Phase 5" },
-      { href: "#", label: "সেটিংস", icon: Settings, permission: "settings.manage", soon: "Phase 5" },
-      { href: "#", label: "স্টাফ ও রোল", icon: ShieldCheck, permission: "users.manage", soon: "Phase 5" },
+      { href: "/admin/couriers", label: "কুরিয়ার", icon: Truck, permission: "couriers.manage", match: "/admin/couriers" },
+      { href: "/admin/payments", label: "পেমেন্ট মেথড", icon: CreditCard, permission: "payments.manage" },
+      { href: "/admin/reports", label: "রিপোর্ট", icon: BarChart3, permission: "reports.view" },
+      { href: "/admin/settings", label: "সেটিংস", icon: Settings, permission: "settings.manage" },
+      { href: "/admin/users", label: "স্টাফ ও রোল", icon: ShieldCheck, permission: "users.manage" },
     ],
   },
 ];

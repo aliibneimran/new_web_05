@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Logo } from "@/components/shared/logo";
 import { AdminAuthForm } from "@/components/auth/admin-auth-form";
+import { isPreviewAuthMode } from "@/lib/auth/rbac";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -14,6 +15,7 @@ export const metadata: Metadata = {
 };
 
 export default function AdminLoginPage() {
+  const previewMode = isPreviewAuthMode();
   return (
     <div className="flex min-h-screen flex-col bg-forest-deep">
       <header className="container flex h-16 items-center justify-between">
@@ -35,7 +37,7 @@ export default function AdminLoginPage() {
           </CardHeader>
           <CardContent>
             <Suspense fallback={<Skeleton className="h-64 w-full" />}>
-              <AdminAuthForm />
+              <AdminAuthForm previewMode={previewMode} />
             </Suspense>
           </CardContent>
         </Card>

@@ -501,6 +501,7 @@ model Order {
   courierConfigId  String?
   courierTrackingCode String?
   courierConsignmentId String?
+  courierStatus    String? // last reported courier status (e.g. In Transit, Delivered)
   courierSyncedAt  DateTime?
   // notes
   customerNote     String?

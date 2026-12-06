@@ -15,7 +15,13 @@ export async function middleware(request: NextRequest) {
   const isAdminLogin = pathname === "/admin/login";
   const isAdminArea = pathname.startsWith("/admin");
 
-  if (isAdminArea && !isAdminLogin && !user) {
+  // Sandbox preview bridge (KB_PREVIEW_MODE=1, no Supabase configured):
+  // let the admin shell through — server-side RBAC resolves a synthetic
+  // SUPER_ADMIN session (see lib/auth/rbac.ts). Never set this flag in prod.
+  const previewAuth =
+    process.env.KB_PREVIEW_MODE === "1" && !process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+  if (isAdminArea && !isAdminLogin && !user && !previewAuth) {
     const loginUrl = new URL("/admin/login", request.url);
     loginUrl.searchParams.set("next", pathname);
     return NextResponse.redirect(loginUrl);
