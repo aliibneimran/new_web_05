@@ -30,11 +30,23 @@ Full-stack e-commerce platform for an organic artisanal food brand in Bangladesh
 - [x] `/admin/inventory` — variant-level stock table (search + low/out filters), atomic restock modal (Purchase / Damage / Return / Manual correction → `prisma.$transaction` + `InventoryLog`), per-row history dialog, full movement-log tab with filters & pagination
 - [x] `POST /api/admin/upload` — permission-gated multipart upload to `media` bucket
 
+### Phase 3 — Complete Storefront & Zero-Checkout-Page Conversion Flow (done)
+
+- [x] Storefront shell: sticky header (announcement bar, live debounced search with results dropdown, wishlist + cart badges, category dropdown, mobile Sheet menu), footer (links, contact, socials, payment badges), floating WhatsApp & Call buttons, `(storefront)` route group
+- [x] Zustand cart (localStorage-persisted) + guest wishlist stores with hydration-safe badges
+- [x] Home `/` — hero slider (DB banners or gradient defaults), trust badges, category showcase, **active flash-sale with live countdown**, category-wise product rows, customer reviews, brand story
+- [x] **Product Card with dual CTA**: "কার্টে যোগ করুন" → cart + opens drawer · "অর্ডার করুন" → `/product/[slug]#instant-checkout`
+- [x] `/shop` + `/category/[slug]` — URL-synced filters (category tree, brand, price range, attribute values e.g. weight), sort (new/popular/price/rating), pagination, empty states, filter chips, mobile filter Sheet
+- [x] `/product/[slug]` ALL-IN-ONE page: interactive gallery, variant selector (live price/discount%/stock), quantity, wishlist, prefilled WhatsApp + direct Call, landing storytelling renderer (highlights/benefits/trust/process/nutrition/video/FAQs), verified reviews, related products, sticky mobile order bar, and the embedded **#instant-checkout form**
+- [x] **Instant/Quick Checkout** (NO `/checkout` route anywhere): name + BD-phone validation with existing-customer auto-lookup (prefill + `rewardBalance` redemption checkbox), address, zone radios with charges, coupon apply (server-validated), referral code, manual bKash/Nagad TrxID fields, live order summary, 1-click confirm → **atomic Prisma transaction** (customer upsert + unique referral-code generation, race-safe variant/product stock decrement + `InventoryLog`, coupon consumption, `ReferralLog` PENDING until DELIVERED, `Order` + `OrderItems` + `OrderStatusHistory` with `KB-YYMMDD-NNNN` number) → thank-you modal with print-invoice link
+- [x] Slide-over **Cart Drawer** with quantity steppers, free-delivery progress bar and an embedded **Quick Checkout** view (same form, compact)
+- [x] `/wishlist` (localStorage wishlist resolved via `POST /api/wishlist`), `/track-order` (status timeline), `/my-orders` (phone-first order history, printable invoices, personal referral code 1-click copy, reward balance), `/invoice/[orderNumber]?phone=` (A4 print layout, phone-proof guarded)
+- [x] `GET /api/search` — debounced header search endpoint (DB + demo fallback)
+- [x] Graceful demo mode everywhere: storefront renders fully with seed-mirroring data when `DATABASE_URL` is not a PostgreSQL URL (preview/first-run), identical view-models
+
 ### Upcoming
 
-- [ ] Storefront core — home, catalog, `/product/[slug]` landing renderer, embedded instant checkout, cart drawer (no `/checkout` route by design)
-- [ ] Orders / wishlist / referral / order tracking
-- [ ] Order management + POS, marketing engine, couriers (Steadfast/Pathao/RedX), payments config, reports, staff & settings, pixels/tracking
+- [ ] Order management + POS, marketing engine (campaigns/coupons/banners admin), couriers (Steadfast/Pathao/RedX), payments config, reports, staff & settings, pixels/tracking
 
 ---
 

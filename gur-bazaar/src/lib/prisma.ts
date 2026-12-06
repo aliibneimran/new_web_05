@@ -23,9 +23,13 @@ if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;
 }
 
-/** True when DATABASE_URL is present — used to degrade gracefully in preview/dev. */
+/** True when DATABASE_URL is a usable PostgreSQL URL — demo mode otherwise. */
 export function isDatabaseConfigured(): boolean {
-  return Boolean(process.env.DATABASE_URL);
+  const url = process.env.DATABASE_URL;
+  if (!url) return false;
+  // A wrong-protocol URL (e.g. SQLite `file:` injected by a host) must not
+  // route traffic into Prisma — degrade to the demo fallback instead.
+  return url.startsWith("postgresql://") || url.startsWith("postgres://");
 }
 
 /** Wraps a DB-dependent handler: returns `fallback` when the database is not configured. */
